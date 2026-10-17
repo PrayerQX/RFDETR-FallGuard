@@ -86,9 +86,18 @@ class VideoReader:
 def write_image(path: str | Path, image_bgr: np.ndarray) -> str:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    if not cv2.imwrite(str(target), image_bgr):
-        raise FallGuardError(f"failed to write image: {target}")
-    return hashlib.sha256(target.read_bytes()).hexdigest()
+    try:
+        encoded_ok, encoded = cv2.imencode(target.suffix, image_bgr)
+    except cv2.error as exc:
+        raise FallGuardError(f"failed to encode image for {target}: {exc}") from exc
+    if not encoded_ok:
+        raise FallGuardError(f"failed to encode image for {target}")
+    payload = encoded.tobytes()
+    try:
+        target.write_bytes(payload)
+    except OSError as exc:
+        raise FallGuardError(f"failed to write image: {target}") from exc
+    return hashlib.sha256(payload).hexdigest()
 
 
 def read_frame_at(path: str | Path, frame_id: int) -> np.ndarray:

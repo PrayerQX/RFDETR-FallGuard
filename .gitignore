@@ -10,6 +10,8 @@ dist/
 build/
 *.egg-info/
 .env
+.tmp/
+outputs/
 data/
 datasets/raw/
 datasets/processed/

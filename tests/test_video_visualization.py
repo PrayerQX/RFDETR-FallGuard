@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import hashlib
+
 import cv2
 import numpy as np
 import pytest
 
 from fallguard.schemas import Detection
-from fallguard.video import read_frame_at
+from fallguard.video import read_frame_at, write_image
 from fallguard.visualization import draw_detections
 
 
@@ -30,6 +32,20 @@ def test_visualization_does_not_mutate_input() -> None:
     annotated = draw_detections(image, [one_detection()])
     assert not np.array_equal(annotated, image)
     assert np.count_nonzero(image) == 0
+
+
+@pytest.mark.unit
+def test_write_image_supports_unicode_path(tmp_path) -> None:
+    image = np.full((16, 24, 3), 127, dtype=np.uint8)
+    output = tmp_path / "中文目录" / "关键帧.jpg"
+
+    digest = write_image(output, image)
+
+    payload = output.read_bytes()
+    assert digest == hashlib.sha256(payload).hexdigest()
+    decoded = cv2.imdecode(np.frombuffer(payload, dtype=np.uint8), cv2.IMREAD_COLOR)
+    assert decoded is not None
+    assert decoded.shape == image.shape
 
 
 @pytest.mark.integration
