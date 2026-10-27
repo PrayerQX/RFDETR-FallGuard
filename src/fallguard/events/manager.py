@@ -6,6 +6,7 @@ from fallguard.config import EventConfig
 from fallguard.schemas import (
     EventStatus,
     FallEvent,
+    FrameMetadata,
     KeyframeSelection,
     MotionState,
     TransitionRecord,
@@ -129,6 +130,34 @@ class EventManager:
             item for item in selections if (item.role, item.frame_id) not in existing
         )
         return event
+
+    def finish(self, metadata: FrameMetadata) -> None:
+        """Close a finite clip at its last observed frame without claiming recovery."""
+        scope = (metadata.source_id, metadata.session_id)
+        for key, event_id in list(self._active_by_track.items()):
+            if key[:2] != scope:
+                continue
+            event = self._events[event_id]
+            self._replace(
+                event,
+                end_frame=metadata.frame_id,
+                end_time=metadata.timestamp_seconds,
+                status=EventStatus.TRUNCATED,
+                metadata={
+                    **event.metadata,
+                    "right_censored": True,
+                    "closure_reason": "end_of_video",
+                },
+                transition_reasons=[
+                    *event.transition_reasons,
+                    "video ended while event was active",
+                ],
+            )
+            del self._active_by_track[key]
+            self._last_by_track[key] = event_id
+        self._pending_by_track = {
+            key: value for key, value in self._pending_by_track.items() if key[:2] != scope
+        }
 
     def get(self, event_id: str) -> FallEvent:
         return self._events[event_id]

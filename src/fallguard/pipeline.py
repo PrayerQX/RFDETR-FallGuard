@@ -12,9 +12,9 @@ import numpy as np
 
 from fallguard.alert import AlertManager
 from fallguard.detection.base import Detector
-from fallguard.events.keyframes import BoundedFrameBuffer, BufferedFrame
+from fallguard.events.keyframes import BoundedFrameBuffer, BoundingBox, BufferedFrame, TrackKey
 from fallguard.events.manager import EventManager
-from fallguard.exceptions import FallGuardError
+from fallguard.exceptions import FallGuardError, ProviderUnavailableError
 from fallguard.schemas import (
     AlertDecision,
     Detection,
@@ -26,6 +26,7 @@ from fallguard.schemas import (
     TrackedDetection,
     TransitionRecord,
 )
+from fallguard.semantic.requests import event_context
 from fallguard.semantic.router import SemanticReviewRouter
 from fallguard.temporal.features import TemporalFeatureExtractor, initial_feature
 from fallguard.temporal.state_machine import TemporalStateMachine
@@ -81,17 +82,23 @@ class FallGuardPipeline:
         self.ablation_mode = ablation_mode
         self.timing = timing or TimingCollector()
         self._reviewed_event_ids: set[str] = set()
+        self._last_metadata: FrameMetadata | None = None
+        self._finished = False
+        self._closed = False
 
     def process_frame(self, image_bgr: np.ndarray, metadata: FrameMetadata) -> PipelineResult:
+        self._validate_frame(metadata)
         if self.detector is None or self.tracker is None:
             raise RuntimeError("real frame processing requires detector and tracker")
         with self.timing.time("detection"):
             detections = self.detector.predict_frame(image_bgr, metadata)
         if self.ablation_mode == "detector_only":
+            self._accept_frame(metadata)
             return PipelineResult(detections=detections)
         with self.timing.time("tracking"):
             tracked = self.tracker.update(detections, metadata)
         if self.ablation_mode == "detector_tracking":
+            self._accept_frame(metadata)
             return PipelineResult(detections=detections, tracked_detections=tracked)
         result = self.process_tracked(image_bgr, metadata, tracked)
         result.detections = detections
@@ -103,25 +110,29 @@ class FallGuardPipeline:
         metadata: FrameMetadata,
         tracked: list[TrackedDetection],
     ) -> PipelineResult:
+        expected = metadata.model_dump()
+        if any(
+            any(getattr(item, key) != value for key, value in expected.items()) for item in tracked
+        ):
+            raise ValueError("tracked observations must match the supplied frame metadata")
+        self._accept_frame(metadata)
         result = PipelineResult(tracked_detections=tracked)
         if self.ablation_mode in {"detector_only", "detector_tracking"}:
             return result
-        maximum_motion = 0.0
-        first_bbox = tracked[0].bbox_xyxy if tracked else None
+        person_bboxes: dict[TrackKey, BoundingBox] = {}
+        motion_scores: dict[TrackKey, float] = {}
         with self.timing.time("temporal"):
             tracks = self.track_manager.update(tracked)
             for track in tracks:
                 current = track.observations[-1]
+                key = (current.source_id, current.session_id, current.track_id)
                 if len(track.observations) == 1:
                     features = initial_feature(current)
                 else:
                     features = self.feature_extractor.compute(track.observations[-2], current)
-                    key = (current.source_id, current.session_id, current.track_id)
                     features = self.feature_extractor.smoothed(features, key)
-                maximum_motion = max(
-                    maximum_motion,
-                    abs(features.vertical_speed_frame_height_per_second),
-                )
+                person_bboxes[key] = current.bbox_xyxy
+                motion_scores[key] = abs(features.vertical_speed_frame_height_per_second)
                 transition = self.state_machine.update(current, features)
                 if transition is not None:
                     result.transitions.append(transition)
@@ -148,8 +159,8 @@ class FallGuardPipeline:
             BufferedFrame(
                 metadata=metadata,
                 image_bgr=image_bgr,
-                person_bbox_xyxy=first_bbox,
-                motion_score=maximum_motion,
+                person_bboxes=person_bboxes,
+                motion_scores=motion_scores,
             )
         )
         for event in self.event_manager.tick(metadata.timestamp_seconds, metadata.frame_id):
@@ -158,7 +169,57 @@ class FallGuardPipeline:
             self._review_ready_events(metadata.timestamp_seconds, result)
         return result
 
-    def _review_ready_events(self, now_seconds: float, result: PipelineResult) -> None:
+    def _accept_frame(self, metadata: FrameMetadata) -> None:
+        self._validate_frame(metadata)
+        self._last_metadata = metadata
+
+    def _validate_frame(self, metadata: FrameMetadata) -> None:
+        if self._finished or self._closed:
+            raise RuntimeError("the clip is finished; create a new pipeline for another clip")
+        if self._last_metadata is not None:
+            previous = self._last_metadata
+            if (metadata.source_id, metadata.session_id) != (
+                previous.source_id,
+                previous.session_id,
+            ):
+                raise ValueError("create a separate pipeline for each source and session")
+            if (
+                metadata.frame_id <= previous.frame_id
+                or metadata.timestamp_seconds <= previous.timestamp_seconds
+            ):
+                raise ValueError("frame IDs and timestamps must strictly increase")
+
+    def finish(self) -> PipelineResult:
+        """Flush pending reviews using real buffered frames at end of a finite video."""
+        if self._finished or self._closed:
+            return PipelineResult()
+        self._finished = True
+        if self._last_metadata is None:
+            return PipelineResult()
+        self.event_manager.finish(self._last_metadata)
+        result = PipelineResult()
+        if self.ablation_mode == "full":
+            self._review_ready_events(self._last_metadata.timestamp_seconds, result, force=True)
+        result.events = self.event_manager.all_events()
+        return result
+
+    def close(self) -> None:
+        """Release resources on success or failure without flushing or calling a provider."""
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self.detector is not None:
+                self.detector.close()
+        finally:
+            try:
+                self.semantic_router.close()
+            finally:
+                self.frame_buffer.clear()
+
+    def _review_ready_events(
+        self, now_seconds: float, result: PipelineResult, *, force: bool = False
+    ) -> None:
         candidates = self.event_manager.all_events()
         for event in candidates:
             if event.event_id in self._reviewed_event_ids:
@@ -170,7 +231,7 @@ class FallGuardPipeline:
                 >= float(lying_at) + self.frame_buffer.event_config.after_offset_seconds
             )
             ready = ready or event.end_time is not None
-            if not ready:
+            if not ready and not force:
                 continue
             with self.timing.time("keyframe"):
                 keyframes = self.frame_buffer.select_and_persist(event, self.keyframe_output_dir)
@@ -188,9 +249,12 @@ class FallGuardPipeline:
             )
             semantic: SemanticAssessment | None = None
             try:
-                with self.timing.time("semantic"):
-                    semantic = self.semantic_router.review(request)
-                result.semantic_assessments.append(semantic)
+                if not request.image_refs and self.semantic_router.config.provider != "none":
+                    raise ProviderUnavailableError("no event-person keyframe images are available")
+                if self.semantic_router.config.provider != "none":
+                    with self.timing.time("semantic"):
+                        semantic = self.semantic_router.review(request)
+                    result.semantic_assessments.append(semantic)
             except FallGuardError as exc:
                 LOGGER.warning(
                     "semantic review unavailable: %s: %s",
@@ -210,18 +274,7 @@ class FallGuardPipeline:
 
     @staticmethod
     def _event_context(event: FallEvent) -> str:
-        return json.dumps(
-            {
-                "event_id": event.event_id,
-                "start_time_seconds": event.start_time,
-                "end_time_seconds": event.end_time,
-                "status": event.status,
-                "transition_reasons": event.transition_reasons,
-                "keyframe_roles": [item.role for item in event.keyframes],
-            },
-            ensure_ascii=False,
-            default=str,
-        )
+        return event_context(event)
 
     def _event_state(self, event: FallEvent) -> MotionState:
         track = self.track_manager.get(event.source_id, event.session_id, event.track_id)

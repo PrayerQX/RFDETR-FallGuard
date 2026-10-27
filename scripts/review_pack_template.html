@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FallGuard 人工复核工作台</title>
+<style>
+body{font:16px/1.65 system-ui,sans-serif;background:#f5f7fa;color:#172b3a;margin:0}header{background:#123346;color:white;padding:22px 32px}h1{font-size:24px;margin:0}main{max-width:1200px;margin:auto;padding:24px}button,select,input,textarea{font:inherit;padding:8px;border:1px solid #abc;border-radius:6px}button{cursor:pointer;background:#fff}button.primary{background:#176458;color:#fff}nav{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{background:white;border:1px solid #dce3e9;border-radius:12px;padding:20px;margin:16px 0}.muted{color:#526876}.warn{background:#fff3d6;padding:12px;border-radius:6px}video{display:block;width:100%;max-height:560px;background:#111}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.grid img{width:100%;height:240px;object-fit:contain;background:#eef1f4}textarea{width:96%;min-height:90px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}label{display:block;margin-top:10px}summary{cursor:pointer;font-weight:600}a{color:#146c81}#progress{margin-left:auto}small{font-size:13px}input[type=number]{width:100px}
+</style>
+<header><h1>FallGuard · 人工复核工作台</h1><div id="scope">开发集候选 · AI建议需复核</div></header>
+<main>
+<p class="warn">先完整观看视频并记录自己的判断，再展开AI建议。播放器用于观看与粗定位；精确边界请对照带原始帧号的证据图。此页面下载复核笔记，不自动修改或签认正式标签。</p>
+<nav><button id="videos">完整视频</button><button id="candidates">候选关键帧</button><button id="export" class="primary">下载复核笔记</button><span id="progress"></span></nav>
+<nav><button id="previous">上一条</button><select id="picker" aria-label="选择记录"></select><button id="next">下一条</button><button id="save">保存当前笔记</button></nav>
+<div id="content"></div>
+<section class="card"><h2>我的复核记录</h2>
+<label>审核人 <input id="reviewer" placeholder="姓名或固定代号"></label>
+<label>结论 <select id="decision"><option value="">待判断</option><option value="fall">fall 跌倒</option><option value="not_fall">not_fall 非跌倒</option><option value="uncertain">uncertain 不确定</option></select></label>
+<label><input id="watched" type="checkbox">我已完整观看源视频（候选图片浏览不等于完整观看）</label>
+<label>起始帧 <input id="start" type="number" min="0" step="1"> 结束帧（不包含） <input id="end" type="number" min="1" step="1"></label>
+<small>可选，仅记录你确认的边界；多事件请在备注逐项填写或通过后续标签导入工具整理。</small>
+<label>观察、争议及裁决理由<textarea id="reason" placeholder="记录你实际观察到的动作和边界，不确定时说明原因"></textarea></label>
+<p id="saved" role="status"></p>
+</section>
+<p class="muted">笔记保存在当前浏览器本地，并可下载备份；未下载的浏览器记录可能被清除。关闭页面前请下载。JSONL下载后交给Codex核对和合并。</p>
+</main>
+<script id="data" type="application/json">__REVIEW_DATA__</script>
+<script>
+const data=JSON.parse(document.getElementById('data').textContent);
+let mode='videos',index=0,notes={};
+const $=id=>document.getElementById(id),key=()=>mode==='videos'?'video:'+data.videos[index].video_id:'candidate:'+data.candidates[index].model_variant+':'+data.candidates[index].candidate_id;
+const storage='fallguard-review-v1-'+(data.review_scope_sha256||data.source_video_reviews_sha256);
+$('scope').textContent=`S1–S3 · ${data.videos.length} 段视频 · ${data.candidates.length} 条候选 · AI建议需复核`;
+try{notes=JSON.parse(localStorage.getItem(storage)||'{}')}catch(e){$('saved').textContent='浏览器本地保存不可用，请及时下载笔记。'}
+function element(tag,text,parent){const e=document.createElement(tag);if(text!==null)e.textContent=text;parent.append(e);return e}
+function details(title,obj,parent){const d=element('details',null,parent);element('summary',title,d);element('pre',typeof obj==='string'?obj:JSON.stringify(obj,null,2),d);return d}
+function save(){const row=data[mode][index];if(!row)return;notes[key()]={source_video_reviews_sha256:data.source_video_reviews_sha256,source_candidate_manifest_sha256:data.source_candidate_manifest_sha256||null,source_qwen_sha256:data.source_qwen_sha256||null,record_kind:mode==='videos'?'video':'candidate',video_id:row.video_id,model_variant:row.model_variant||null,candidate_id:row.candidate_id||null,reviewer:$('reviewer').value.trim(),decision:$('decision').value||null,watched_full_video:$('watched').checked,start_frame:$('start').value===''?null:Number($('start').value),end_frame_exclusive:$('end').value===''?null:Number($('end').value),reason:$('reason').value,recorded_at:new Date().toISOString(),status:'HUMAN_NOTES_PENDING_IMPORT_VALIDATION'};try{localStorage.setItem(storage,JSON.stringify(notes));$('saved').textContent='笔记已保存在此浏览器；请下载备份。'}catch(e){$('saved').textContent='本地保存失败，笔记暂在内存，请立即下载。'}$('progress').textContent='已保存 '+Object.keys(notes).length+' 条笔记'}
+function render(){const row=data[mode][index],content=$('content');content.replaceChildren();$('picker').replaceChildren();if(!row){element('p','当前范围没有记录。',content);$('previous').disabled=true;$('next').disabled=true;return}data[mode].forEach((r,i)=>{const opt=element('option',mode==='videos'?`${i+1}. 视频 ${String(i+1).padStart(3,'0')}`:`${r.blind_id} · ${r.model_variant}`,$('picker'));opt.value=i});$('picker').value=index;$('previous').disabled=index===0;$('next').disabled=index===data[mode].length-1;
+const card=element('section',null,content);card.className='card';element('h2',mode==='videos'?`视频 ${index+1} / ${data.videos.length}`:`候选 ${row.blind_id} / ${data.candidates.length}`,card);
+if(mode==='videos'){
+const v=element('video',null,card);v.controls=true;v.preload='metadata';v.src=row.video_url;const a=element('a','在本地播放器打开源视频',card);a.href=row.video_url;details('审核问题（不包含动作建议）',row.audit.human_action||row.audit.issues,card);const d=details('完整观看并记录后，再展开已有判断与AI证据',{source_record_status:row.review_status,source_record_decision:row.video_decision,notes:row.notes,event_drafts:row.events},card);for(const url of row.evidence_urls){const a=element('a','打开帧号证据图',d);a.href=url;a.target='_blank';element('br','',d)}
+}else{
+element('p','按 before → during → after 展示已有画面；缺少的时段不使用重复帧补齐。跟踪关联仍需核对人物。',card);
+if(row.track_id!==undefined)element('p',`跟踪编号 ${row.track_id} · ${row.video_id}`,card);
+const grid=element('div',null,card);grid.className='grid';
+for(const role of ['before','during','after']){
+const cell=element('div',null,grid),view=row.image_urls[role]||{},url=view.person_crop||view.full_frame;
+element('small',role+(view.frame_id!==undefined?` · 帧 ${view.frame_id} · ${view.timestamp_seconds.toFixed(3)}s`:''),cell);
+if(url){const img=element('img',null,cell);img.src=url;img.alt=role}else element('p','缺少对应时段画面',cell);
+}
+const fullViews=Object.entries(row.image_urls).filter(([,view])=>view&&view.full_frame);
+if(fullViews.length){const d=element('details',null,card);element('summary','辅助全图：核对裁剪和人物',d);const full=element('div',null,d);full.className='grid';for(const [role,view] of fullViews){const img=element('img',null,full);img.src=view.full_frame;img.alt=role+' full'}}
+details('完成独立判断后展开AI建议',{decision:row.ai_visual_decision,crop_quality:row.ai_crop_quality,temporal_coverage:row.ai_temporal_coverage,reason:row.ai_reason,possible_event_ids:row.ai_possible_ground_truth_event_ids,association_basis:row.association_basis,same_video_candidates:row.same_branch_same_video_candidates},card)
+}
+const saved=notes[key()]||{};for(const [id,field] of [['reviewer','reviewer'],['decision','decision'],['reason','reason'],['start','start_frame'],['end','end_frame_exclusive']])$(id).value=saved[field]??'';$('watched').checked=!!saved.watched_full_video;$('saved').textContent='';$('progress').textContent='已保存 '+Object.keys(notes).length+' 条笔记'}
+$('save').onclick=save;$('picker').onchange=()=>{index=Number($('picker').value);render()};$('previous').onclick=()=>{index--;render()};$('next').onclick=()=>{index++;render()};for(const name of ['videos','candidates'])$(name).onclick=()=>{mode=name;index=0;render()};$('export').onclick=()=>{save();const blob=new Blob([Object.values(notes).map(r=>JSON.stringify(r)).join('\n')+'\n'],{type:'application/x-ndjson;charset=utf-8'});const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='human-review-notes.jsonl';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
+for(const id of ['reviewer','decision','reason','start','end','watched'])$(id).addEventListener('change',save);
+render();
+</script></html>

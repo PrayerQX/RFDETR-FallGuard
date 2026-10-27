@@ -3,14 +3,113 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any
 
-from fallguard.config import load_config
+from fallguard.config import AppConfig, load_config
+from fallguard.exceptions import ConfigurationError
 from fallguard.factory import build_pipeline
 from fallguard.mock_run import run_mock_vertical_slice
+from fallguard.pipeline import FallGuardPipeline
 from fallguard.session import make_session_id
 from fallguard.status import environment_status
 from fallguard.video import VideoReader
+
+
+def persist_result(output: dict[str, Any], run_dir: Path) -> dict[str, Any]:
+    import json
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    target = run_dir.resolve() / "result.json"
+    output["result_json"] = str(target)
+    target.write_text(json.dumps(output, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return output
+
+
+def present_result(output: dict[str, Any]) -> tuple[list[tuple[str, str]], str | None]:
+    """Expose only retained images and reports belonging to a local demo run."""
+    result_path = output.get("result_json")
+    if not result_path:
+        return [], None
+    target = Path(result_path).resolve()
+    allowed = (Path("artifacts/gradio").resolve(), Path("artifacts/gradio-mock").resolve())
+    if target.name != "result.json" or not any(target.is_relative_to(root) for root in allowed):
+        return [], None
+    if not target.is_file():
+        return [], None
+    images: list[tuple[str, str]] = []
+    for event in output.get("events", []):
+        for view in event.get("keyframes", []):
+            reference = view.get("person_crop") or view.get("full_frame")
+            if not reference or not reference.get("retained", True):
+                continue
+            path = Path(reference["path"]).resolve()
+            if path.is_file() and path.is_relative_to(target.parent):
+                caption = (
+                    f"Track {event['track_id']} · {view['role']} · "
+                    f"frame {view['frame_id']} · {view['timestamp_seconds']:.2f}s"
+                )
+                images.append((str(path), caption))
+    return images, str(target)
+
+
+def resolve_real_config(
+    base_config: AppConfig, model_variant: str, weights_path: str, provider: str
+) -> AppConfig:
+    """Resolve UI overrides without dropping the configured checkpoint or privacy gate."""
+    if model_variant not in {"nano", "small"}:
+        raise ConfigurationError("Choose nano or small as the RF-DETR variant.")
+    config = base_config.model_copy(deep=True)
+    config.semantic = config.semantic.model_validate(
+        {**config.semantic.model_dump(), "provider": provider}
+    )
+    override = weights_path.strip()
+    if override:
+        weights = Path(override)
+    elif config.detector.weights_path is not None:
+        if model_variant != config.detector.model_variant:
+            raise ConfigurationError(
+                f"The configured checkpoint is for {config.detector.model_variant}; "
+                f"supply a matching {model_variant} checkpoint or select the configured variant."
+            )
+        weights = config.detector.weights_path
+    elif config.detector.mode.value == "person_only":
+        weights = Path(f"weights/official/rf-detr-{model_variant}.pth")
+    else:
+        raise ConfigurationError("Posture detection requires a fine-tuned checkpoint path.")
+    official_names = {"rf-detr-nano.pth": "nano", "rf-detr-small.pth": "small"}
+    weight_variant = official_names.get(weights.name)
+    if weight_variant is not None and weight_variant != model_variant:
+        raise ConfigurationError(
+            f"Selected {model_variant}, but {weights.name} is {weight_variant}."
+        )
+    if weight_variant is not None and config.detector.mode.value != "person_only":
+        raise ConfigurationError(
+            "Official COCO weights require person_only mode; posture mode needs fine-tuned weights."
+        )
+    if not weights.is_file():
+        raise ConfigurationError(
+            f"Checkpoint does not exist: {weights}. No weights were downloaded."
+        )
+    config.detector = config.detector.model_copy(
+        update={
+            "model_variant": model_variant,
+            "weights_path": weights,
+            "allow_weight_download": False,
+        }
+    )
+    if provider in {"openai", "deepseek"} and (
+        not config.semantic.model or base_config.semantic.provider != provider
+    ):
+        raise ConfigurationError(
+            f"Load a configuration for {provider} with its own semantic.model before selecting it."
+        )
+    if provider == "local_qwen" and (
+        config.semantic.local_model_path is None or not config.semantic.local_model_path.is_dir()
+    ):
+        raise ConfigurationError(
+            "Configure semantic.local_model_path as an existing model directory."
+        )
+    return config
 
 
 def build_app(config_path: str = "configs/profiles/development.yaml") -> Any:
@@ -32,11 +131,12 @@ def build_app(config_path: str = "configs/profiles/development.yaml") -> Any:
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         session = dict(state or {"events": [], "runs": 0})
         session["runs"] = int(session.get("runs", 0)) + 1
+        run_id = make_session_id("gradio")
         if mode == "MOCK engineering demo":
             config = base_config.model_copy(deep=True)
             config.semantic.provider = "mock"
             config.semantic.allow_mock = True
-            result = run_mock_vertical_slice(config, Path("artifacts/gradio-mock"))
+            result = run_mock_vertical_slice(config, Path("artifacts/gradio-mock") / run_id)
             output = {
                 "mode": "MOCK",
                 "formal_benchmark_eligible": False,
@@ -44,72 +144,54 @@ def build_app(config_path: str = "configs/profiles/development.yaml") -> Any:
                 "alerts": [item.model_dump(mode="json") for item in result.alerts],
             }
             session["events"] = output["events"]
-            return output, session
+            return persist_result(output, Path("artifacts/gradio-mock") / run_id), session
         if not video_path:
             return {"error": "Upload a video for real mode."}, session
-        config = base_config.model_copy(deep=True)
-        config.semantic.provider = cast(
-            Literal["none", "mock", "openai", "deepseek", "local_qwen"], provider
-        )
-        config.semantic.allow_cloud_images = bool(cloud_image_consent)
-        configured_weights = (
-            Path(weights_path.strip())
-            if weights_path.strip()
-            else Path(f"weights/official/rf-detr-{model_variant}.pth")
-        )
-        official_names = {"rf-detr-nano.pth": "nano", "rf-detr-small.pth": "small"}
-        weight_variant = official_names.get(configured_weights.name)
-        if weight_variant is not None and weight_variant != model_variant:
-            return {
-                "error": (
-                    f"Selected {model_variant}, but {configured_weights.name} is the official "
-                    f"{weight_variant} checkpoint. Choose matching values."
-                )
-            }, session
-        config.detector = config.detector.model_copy(
-            update={"model_variant": model_variant, "weights_path": configured_weights}
-        )
-        if config.detector.weights_path is None and not config.detector.allow_weight_download:
-            return {
-                "error": (
-                    "Real mode is disabled until an approved RF-DETR weights_path is configured; "
-                    "the UI will not download weights implicitly."
-                )
-            }, session
-        if provider in {"openai", "deepseek"} and not config.semantic.model:
-            return {"error": f"Configure semantic.model before selecting {provider}."}, session
-        pipeline = build_pipeline(
-            config,
-            with_real_frontend=True,
-            keyframe_output_dir=Path("artifacts/gradio") / f"session-{session['runs']}",
-            cloud_image_consent=cloud_image_consent,
-        )
-        assert pipeline.detector is not None
+        pipeline: FallGuardPipeline | None = None
         try:
+            config = resolve_real_config(base_config, model_variant, weights_path, provider)
+            pipeline = build_pipeline(
+                config,
+                with_real_frontend=True,
+                keyframe_output_dir=Path("artifacts/gradio") / run_id,
+                cloud_image_consent=cloud_image_consent,
+            )
+            assert pipeline.detector is not None
             pipeline.detector.load()
-            events = []
             alerts = []
+            frames = 0
             video = Path(video_path)
             with VideoReader(
                 video,
                 source_id=config.runtime.source_id,
-                session_id=make_session_id(f"gradio-{session['runs']}-{video.stem}"),
+                session_id=run_id,
             ) as reader:
                 for packet in reader.frames():
                     result = pipeline.process_frame(packet.image_bgr, packet.metadata)
-                    events.extend(result.events)
+                    frames += 1
                     alerts.extend(result.alerts)
+            alerts.extend(pipeline.finish().alerts)
             output = {
                 "mode": "REAL",
-                "events": [item.model_dump(mode="json") for item in events],
+                "session_id": run_id,
+                "frames": frames,
+                "semantic_provider": provider,
+                "formal_benchmark_eligible": False,
+                "events": [
+                    item.model_dump(mode="json") for item in pipeline.event_manager.all_events()
+                ],
                 "alerts": [item.model_dump(mode="json") for item in alerts],
             }
             session["events"] = output["events"]
-            return output, session
+            return persist_result(output, Path("artifacts/gradio") / run_id), session
         except Exception as exc:
+            session["events"] = []
             return {"error": f"{type(exc).__name__}: {exc}"}, session
+        finally:
+            if pipeline is not None:
+                pipeline.close()
 
-    with gr.Blocks(title="RFDETR-FallGuard") as demo:
+    with gr.Blocks(title="RFDETR-FallGuard", analytics_enabled=False) as demo:
         gr.Markdown(
             "# RFDETR-FallGuard\n"
             "上传视频是离线处理; 本原型不把上传称为持续实时监控。"
@@ -133,11 +215,11 @@ def build_app(config_path: str = "configs/profiles/development.yaml") -> Any:
                 )
                 weights_path = gr.Textbox(
                     value="",
-                    placeholder="blank = weights/official/rf-detr-{variant}.pth",
+                    placeholder="Blank uses the checkpoint in the selected configuration",
                     label="Local weights path (optional override)",
                 )
                 provider = gr.Dropdown(
-                    choices=["mock", "local_qwen", "openai", "deepseek"],
+                    choices=["none", "mock", "local_qwen", "openai", "deepseek"],
                     value=base_config.semantic.provider,
                     label="Semantic provider",
                 )
@@ -150,6 +232,10 @@ def build_app(config_path: str = "configs/profiles/development.yaml") -> Any:
                 )
                 run = gr.Button("Run selected mode")
                 output = gr.JSON(label="Structured result")
+                gallery = gr.Gallery(
+                    label="事件关键帧 (按事件、时间排序)", columns=3, height="auto"
+                )
+                result_file = gr.File(label="下载本次结果 JSON", interactive=False)
                 run.click(
                     process,
                     inputs=[
@@ -162,7 +248,9 @@ def build_app(config_path: str = "configs/profiles/development.yaml") -> Any:
                         state,
                     ],
                     outputs=[output, state],
-                )
+                    concurrency_limit=1,
+                    concurrency_id="local-models",
+                ).then(present_result, inputs=output, outputs=[gallery, result_file])
             with gr.Tab("Models & GPU"):
                 model_status = gr.JSON(value=lambda: environment_status()["models"])
                 gpu_status = gr.JSON(value=lambda: environment_status()["cuda"])

@@ -143,6 +143,39 @@ def test_alert_manager_owns_final_decision(development_config) -> None:
     assert not_fall.should_alert is False
 
 
+def test_text_only_cloud_provider_does_not_request_image_upload_consent(
+    development_config, tmp_path
+) -> None:
+    from fallguard.schemas import ImageRef
+
+    provider = MockProvider()
+    provider.name = "deepseek"
+    provider.is_cloud = True
+    provider.capabilities = ProviderCapabilities(
+        supports_images=False, supports_structured_output=True, max_images=0, input_mode="text"
+    )
+    config = development_config.semantic.model_copy(
+        update={"provider": "deepseek", "allow_cloud_images": False, "allow_fallback": False}
+    )
+    request = SemanticReviewRequest(
+        event=event(),
+        text_context="synthetic text only",
+        cloud_image_consent=False,
+        image_refs=[
+            ImageRef(
+                path=tmp_path / "never-read.jpg",
+                sha256="a" * 64,
+                width=1,
+                height=1,
+                kind="person_crop",
+            )
+        ],
+    )
+    result = SemanticReviewRouter(config, {"deepseek": provider}).review(request)
+    assert result.provider_success is True
+    assert result.input_mode == "text"
+
+
 def test_log_redaction_removes_secrets_authorization_and_base64() -> None:
     text = redact_text(
         "Authorization: Bearer abc123 api_key=secret data:image/jpeg;base64,QUJDREVGRw=="

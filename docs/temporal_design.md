@@ -71,3 +71,44 @@ ordinary static lying and a single wide bounding box from becoming completed fal
 integration. They must not be reported as validated thresholds. The experiment profile keeps
 all thresholds null, so the state machine and formal benchmark fail before execution. Source
 code does not fill those null values.
+
+## Online keyframes
+
+The offline candidate builder replays validated detector caches through the same ByteTrack,
+temporal pipeline and bounded frame selector as online processing. It checks source video hashes,
+cache frame counts, timestamps, dimensions and source IDs before assigning a new replay session.
+Missing roles remain absent. Online and persisted-candidate semantic requests use the same
+context, listing actual image roles/times and missing views without exposing weak clip labels.
+Persisted image hashes and strict chronological order are checked before model inference.
+
+The frame ring stores bounding boxes and motion scores for each `(source_id, session_id,
+track_id)`. Selection uses only frames from the event's source/session in which that exact
+track was observed. A different person's bounding box or motion peak never substitutes for
+missing evidence, including when full-frame retention is enabled.
+
+The anchor is `lying_started_at_seconds` when present, otherwise the event end or start time.
+It cannot precede the event start. The three selection windows are disjoint:
+
+- `before`: strictly before the event start, nearest to start minus `before_offset_seconds`.
+- `during`: from the event start through the anchor, taking the event person's maximum motion
+  score; equal scores prefer the frame nearest the anchor.
+- `after`: strictly after the anchor, nearest to anchor plus `after_offset_seconds`.
+
+Available selections are returned in role order with strictly increasing timestamps. Video
+boundaries, occlusion, and ring eviction can leave a role unavailable; it is omitted rather
+than filled by a duplicate or a frame from another time window. Semantic context declares the
+actual image roles and missing roles, and asks for `uncertain` when the available views are
+insufficient. With no retained event-person images, the pipeline skips the provider call and
+uses the existing alert policy for unavailable semantic evidence.
+
+These rules govern the online pipeline. Previously generated offline candidate bundles and
+their historical semantic results are not rewritten by a source change.
+
+## End of a finite video
+
+Call `FallGuardPipeline.finish()` after the last decoded frame. Confirmed active events close
+as `truncated` using that observed frame ID and video timestamp, with `right_censored=true` and
+`closure_reason=end_of_video`. No recovery transition or future frame is invented. Internal
+unconfirmed candidates are discarded. Unreviewed confirmed events receive a final semantic
+attempt with the available images; already reviewed events are not evaluated twice. A finished
+pipeline rejects further frames, and each additional clip requires a fresh pipeline instance.

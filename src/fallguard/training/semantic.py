@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import random
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -167,11 +167,11 @@ def execute_qlora(config: QLoRAConfig) -> None:
     except ImportError as exc:
         raise DependencyUnavailableError("install .[local-vlm] before QLoRA execution") from exc
 
-    processor = AutoProcessor.from_pretrained(  # type: ignore[no-untyped-call]
+    processor = cast(Any, AutoProcessor).from_pretrained(
         config.model_name_or_path, local_files_only=True
     )
     compute_dtype = getattr(torch, config.bnb_4bit_compute_dtype)
-    quantization = BitsAndBytesConfig(  # type: ignore[no-untyped-call]
+    quantization = cast(Any, BitsAndBytesConfig)(
         load_in_4bit=config.load_in_4bit,
         bnb_4bit_quant_type=config.bnb_4bit_quant_type,
         bnb_4bit_compute_dtype=compute_dtype,

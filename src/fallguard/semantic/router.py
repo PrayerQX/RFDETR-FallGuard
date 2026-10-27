@@ -50,11 +50,20 @@ class SemanticReviewRouter:
             name: provider.health_check(live=False) for name, provider in self.providers.items()
         }
 
+    def close(self) -> None:
+        closed: set[int] = set()
+        for provider in self.providers.values():
+            if id(provider) not in closed:
+                provider.close()
+                closed.add(id(provider))
+
     def _prepare_request(
         self,
         request: SemanticReviewRequest,
         provider: SemanticProvider,
     ) -> SemanticReviewRequest:
+        if not provider.capabilities.supports_images:
+            return request.model_copy(update={"image_refs": []})
         if (
             provider.is_cloud
             and request.image_refs
@@ -64,8 +73,6 @@ class SemanticReviewRouter:
                 f"cloud image review by {provider.name} requires both configured "
                 "and per-request consent"
             )
-        if not provider.capabilities.supports_images:
-            return request.model_copy(update={"image_refs": []})
         if len(request.image_refs) > min(provider.capabilities.max_images, self.config.max_images):
             return request.model_copy(
                 update={

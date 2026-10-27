@@ -8,6 +8,71 @@ alerts.
 > subject-grouped cascade validation. Checkpoints, datasets, and generated reports stay outside
 > Git. No scientific generalization claim is bundled.
 
+## Windows / GTX 1080 Ti
+
+本机开发检查使用 `.venv`；Small 和 Qwen 的 GPU 演示使用已经验证的独立
+`.venv-1080ti`。旧 `.venv` 的 PyTorch 不支持本机 Pascal 架构，检测到 CUDA 不代表
+该环境能运行 GPU 内核。环境检查会显示架构兼容性，检测器的 `auto` 模式在不兼容时
+选择 CPU；显式要求不兼容的 CUDA 时会报告错误。
+
+```powershell
+.\.venv\Scripts\python.exe scripts\check_project.py --run-quality --output-json artifacts/project-health.json
+.\.venv-1080ti\Scripts\python.exe app\gradio_app.py --config configs/runtime/1080ti-full.yaml --host 127.0.0.1 --port 7860
+```
+
+界面选择 **Real offline video** 后上传视频，权重输入框留空即可沿用配置中的 Small
+微调检查点。该配置使用本地 Qwen，不需要 OpenAI 或 DeepSeek API。界面按唯一事件
+展示结果；告警列表同时保留 `should_alert=false` 的不告警决策。
+运行结束后可查看事件关键帧画廊，并下载该次运行的 `result.json`。同一界面的模型任务
+依次执行，失败时会清空当前事件展示。Nano 可使用 `configs/runtime/1080ti-nano-full.yaml`。
+
+`check_project.py` 默认只检查本地就绪状态；加 `--run-quality` 才执行格式、Ruff、严格
+mypy、默认测试和编译检查。软件检查通过与正式实验就绪分别报告。标注主目录和开发
+快照有冲突时只列出差异，不自动合并、确认标签或签认发布。完整源码改动也不会使历史
+实验自动变成当前实现的有效指标。
+
+训练环境复现见 `configs/runtime/1080ti-training-lock.txt` 和
+`docs/1080ti_training_validation_20261018.md`。不要在旧环境上直接覆盖安装 GPU 包。
+
+无需人工标签的工程检查可使用以下入口；输出目录需要是新的空目录。
+
+```powershell
+.\.venv\Scripts\python.exe scripts/smoke_ui.py --output-json artifacts/ui-check-new.json
+.\.venv-1080ti\Scripts\python.exe scripts/profile_pipeline.py `
+  --config configs/runtime/1080ti-full.yaml `
+  --config configs/runtime/1080ti-nano-full.yaml `
+  --manifest data/processed/gmdcsa24/manifest.json `
+  --dataset-root data/raw/gmdcsa24/extracted/ekramalam-GMDCSA24-A-Dataset-for-Human-Fall-Detection-in-Videos-d3edb5d `
+  --video-id subject-1/fall/01 --video-id subject-1/adl/01 `
+  --output-dir artifacts/engineering-profile-new
+```
+
+`profile_pipeline.py` 分别测量检测、检测加跟踪、时序和完整语义流程。报告包含解码与结束
+收尾后的吞吐、帧耗时分位数、阶段耗时及显存；模型加载和检测器预热单独记录。
+它仅允许 S1—S3 开发视频及本地语义服务，不读取人工标注，不解封 S4，也不替代正式
+准确率或分组评估。`--max-frames` 可以限制处理的前缀，报告会保留该限制。
+
+离线候选提取现在复用在线 ByteTrack、事件和关键帧规则，不再逐图重新选择最高置信度的人：
+
+```powershell
+.\.venv\Scripts\python.exe scripts/prepare_semantic_candidate_bundle.py `
+  --all-development `
+  --cache-report artifacts/full-rerun-1080ti-20261018/batch/report.json `
+  --manifest data/processed/gmdcsa24/manifest.json `
+  --dataset-root data/raw/gmdcsa24/extracted/ekramalam-GMDCSA24-A-Dataset-for-Human-Fall-Detection-in-Videos-d3edb5d `
+  --config configs/validation/gmdcsa24_semantic_high_recall_small.yaml `
+  --weights checkpoints/small/checkpoint_best_total.pth `
+  --output-dir artifacts/corrected-candidates-new
+```
+
+该命令要求检测缓存报告与原始清单、配置和权重哈希一致，并逐视频检查原始视频哈希、帧数
+及缓存元数据。历史缓存缺少原始逐文件哈希时会明确保留这一来源限制。关键帧缺失会保留
+缺失角色，语义请求只包含实际存在且哈希一致的图片，不把弱标签交给模型。
+
+`scripts/build_candidate_review.py --help` 提供生成新候选复核页的入口，可选择附带与该批
+图片严格匹配的 Qwen 报告。页面展示缺失时段、帧号和时间；笔记绑定输入哈希，下载后
+仍需验证导入，不会覆盖现有人工记录。
+
 ## Quick start
 
 ```bash
@@ -311,6 +376,17 @@ checkpoint is present. Cloud images require both configuration and a per-session
 The UI also exposes read-only model/GPU smoke reports, grouped dataset status, training/threshold
 readiness, and API-key presence. API values are never rendered and refresh performs no network or
 paid call.
+
+Each finite-video pipeline must call `finish()` at EOF. Active events close at the last real
+frame as `truncated`, with `right_censored=true`; this does not claim the person recovered.
+Unreviewed confirmed events receive one final semantic attempt with available keyframes and
+explicit missing-role metadata. Repeated `finish()` calls produce no duplicate review or alert.
+The CLI's `events.jsonl` is an event-lifecycle log: group snapshots by `event_id` to count unique
+events. The UI already returns one current record per event ID.
+
+Resumable batch scripts bind new outputs to an implementation fingerprint. A missing or changed
+fingerprint requires a fresh output directory. Historical reports, labels, checkpoints, and
+locked-test results are retained; they are never silently relabeled as a new run.
 
 ## Quality commands
 

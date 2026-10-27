@@ -155,6 +155,7 @@ def main() -> None:
         with VideoReader(video, source_id=record["video_id"], session_id=session_id) as reader:
             for packet in reader.frames():
                 pipeline.process_frame(packet.image_bgr, packet.metadata)
+        pipeline.finish()
         events = pipeline.event_manager.all_events()
         rows.append(
             {
@@ -164,6 +165,7 @@ def main() -> None:
                 "expected_fall": record["label"] == "fall",
                 "predicted_fall": bool(events),
                 "predicted_event_count": len(events),
+                "events": [event.model_dump(mode="json") for event in events],
                 "event_start_seconds": sorted(event.start_time for event in events),
                 "first_event_start_seconds": min(
                     (event.start_time for event in events), default=None

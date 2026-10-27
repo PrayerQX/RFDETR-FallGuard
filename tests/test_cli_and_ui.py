@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -32,6 +34,11 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
         "select_thresholds.py",
         "confirm_thresholds.py",
         "migrate_threshold_confirmation.py",
+        "check_project.py",
+        "profile_pipeline.py",
+        "prepare_semantic_candidate_bundle.py",
+        "build_candidate_review.py",
+        "smoke_ui.py",
     ],
 )
 def test_required_cli_help_is_runnable(script: str) -> None:
@@ -66,3 +73,20 @@ def test_gradio_app_builds_without_weights_or_api_keys() -> None:
 
     app = build_app()
     assert app is not None
+
+
+@pytest.mark.integration
+def test_project_check_handles_unicode_paths_under_an_ascii_console(tmp_path) -> None:
+    root = tmp_path / "中文项目"
+    root.mkdir()
+    (root / "pyproject.toml").write_text("", encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, str(PROJECT_ROOT / "scripts/check_project.py"), "--root", str(root)],
+        cwd=PROJECT_ROOT,
+        env={**os.environ, "PYTHONIOENCODING": "ascii"},
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["root"] == str(root.resolve())

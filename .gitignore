@@ -1,4 +1,5 @@
 .venv/
+.venv-1080ti/
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -11,6 +12,7 @@ build/
 *.egg-info/
 .env
 .tmp/
+tmp/
 outputs/
 data/
 datasets/raw/

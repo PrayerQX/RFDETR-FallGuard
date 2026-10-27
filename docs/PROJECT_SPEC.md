@@ -68,6 +68,17 @@ Static `lying` or a wide box may support an already-started temporal candidate b
 one by itself. A `SUSPECTED` candidate is promoted to an event only after persistent evidence
 reaches `FALLING` or `LYING`.
 
+The preceding rule is the conservative/default policy. Exploratory high-recall profiles may
+explicitly enable `candidate_on_lying_posture`, `confirm_on_falling_posture`, and
+`confirm_on_lying_posture`. These switches are recorded as experimental parameters and require
+semantic review and grouped validation; their candidate counts are not final fall accuracy.
+
+Keyframes must preserve chronological roles and the event's scoped track identity. Missing
+roles are declared rather than replaced with another person or time window. At finite-video
+EOF, confirmed active events are marked truncated, not recovered, and pending semantic review
+is flushed once. These changes invalidate old runtime-bound threshold confirmations for any
+new formal run.
+
 ## 7. Evaluation boundary
 
 Detection AP delegates to the official RF-DETR/COCO evaluation path. Event evaluation defines

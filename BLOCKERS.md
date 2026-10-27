@@ -1,4 +1,31 @@
-# External Blockers
+# Remaining Completion Gates
+
+Updated: 2026-10-22. Software readiness and research acceptance are separate. Use
+`python scripts/check_project.py --run-quality` to inspect both without calling a paid API or
+modifying annotations. The October 18 local Qwen integration is complete; it is no longer an
+external blocker. The older table below is retained only as historical context.
+
+| Item | Current state | Evidence needed to complete |
+|---|---|---|
+| Authoritative development labels | BLOCKED_EXTERNAL | Resolve main-directory versus development-snapshot differences, missing events, boundary/censoring decisions and unresolved segments; preserve the originals and audit the chosen version |
+| Human-signed label release | BLOCKED_EXTERNAL | Freeze rules, included/excluded videos and matching thresholds; supply the signed release with matching file hashes |
+| Final grouped experiments | PENDING_VALIDATED_LABELS | Complete predeclared grouped comparisons and ablations, freeze one current complete configuration, and record source/model/data fingerprints |
+| S4 test independence | BLOCKED_EXTERNAL | Audit existing S4 review material, access times, reviewers and model-selection history before claiming an independent test |
+| Detection/alert delay | BLOCKED_EXTERNAL | Confirmed onset labels, actual trigger timestamps and checked video PTS; clip labels or frame-index error alone are insufficient |
+| External real-world generalization | CONDITIONAL | An untouched real-scene cohort with reviewed labels, if this claim is part of delivery |
+| Continuous monitoring | CONDITIONAL_NOT_IMPLEMENTED | Streaming, reconnection, async/backpressure and continuous-run acceptance, only if required |
+| Cloud semantic service | OPTIONAL | Validate a selected provider only if included in delivery. The local-Qwen pipeline does not require either paid API test |
+| QLoRA training | OPTIONAL | Released training labels, a selected local model and a training plan; zero-shot evaluation can finish without it |
+| Project license | BLOCKED_EXTERNAL_FOR_LICENSING | The authorized owner chooses a license; this does not block local experiments |
+
+The historical Fall29 locked test remains immutable: recall 0.6847 and F1 0.7701. It must not be
+reused to choose new thresholds or presented as performance of the modified pipeline. Existing
+lock hashes are not migrated across runtime behavior changes.
+
+Supervision ByteTrack remains pinned at 0.30.0; its tests pass, with a known deprecation warning.
+Future dependency migration should be a separately validated change.
+
+## Historical blocker snapshot
 
 | Item | State | Evidence needed to unblock |
 |---|---|---|

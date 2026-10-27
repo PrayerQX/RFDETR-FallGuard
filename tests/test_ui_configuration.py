@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+import pytest
+
+from app.gradio_app import resolve_real_config
+from fallguard.exceptions import ConfigurationError
+
+
+@pytest.fixture
+def configured(development_config, tmp_path):
+    config = development_config.model_copy(deep=True)
+    checkpoint = tmp_path / "fine-tuned.pth"
+    checkpoint.write_bytes(b"configuration test only")
+    config.detector.weights_path = checkpoint
+    return config
+
+
+@pytest.mark.unit
+def test_blank_ui_override_preserves_configured_checkpoint(configured) -> None:
+    result = resolve_real_config(configured, "small", "  ", "none")
+    assert result.detector.weights_path == configured.detector.weights_path
+    assert result.semantic.provider == "none"
+    assert configured.semantic.provider == "mock"
+    assert result.detector.allow_weight_download is False
+
+
+@pytest.mark.unit
+def test_ui_requires_matching_checkpoint_when_variant_changes(configured) -> None:
+    with pytest.raises(ConfigurationError, match="configured checkpoint is for small"):
+        resolve_real_config(configured, "nano", "", "none")
+
+
+@pytest.mark.unit
+def test_ui_accepts_an_explicit_local_checkpoint(configured, tmp_path) -> None:
+    checkpoint = tmp_path / "nano-fine-tuned.pth"
+    checkpoint.write_bytes(b"configuration test only")
+    result = resolve_real_config(configured, "nano", str(checkpoint), "none")
+    assert result.detector.model_variant == "nano"
+    assert result.detector.weights_path == checkpoint
+
+
+@pytest.mark.unit
+def test_ui_reports_missing_checkpoint_before_constructing_models(configured, tmp_path) -> None:
+    with pytest.raises(ConfigurationError, match="Checkpoint does not exist"):
+        resolve_real_config(configured, "small", str(tmp_path / "absent.pth"), "none")
+
+
+@pytest.mark.unit
+def test_ui_does_not_reuse_another_providers_model_name(configured) -> None:
+    with pytest.raises(ConfigurationError, match=r"own semantic\.model"):
+        resolve_real_config(configured, "small", "", "openai")
+
+
+@pytest.mark.unit
+def test_ui_preserves_the_configured_cloud_image_gate(configured) -> None:
+    configured.semantic.provider = "openai"
+    configured.semantic.model = "configured-test-model"
+    configured.semantic.allow_cloud_images = False
+    result = resolve_real_config(configured, "small", "", "openai")
+    assert result.semantic.allow_cloud_images is False
+
+
+@pytest.mark.unit
+def test_ui_rejects_official_weights_in_posture_mode(configured, tmp_path) -> None:
+    from fallguard.schemas import DetectionMode
+
+    configured.detector.mode = DetectionMode.POSTURE_MULTICLASS
+    with pytest.raises(ConfigurationError, match="Official COCO weights require person_only"):
+        resolve_real_config(configured, "small", str(tmp_path / "rf-detr-small.pth"), "none")
+
+
+@pytest.mark.integration
+def test_ui_returns_pipeline_configuration_errors_as_structured_results(
+    configured, monkeypatch
+) -> None:
+    pytest.importorskip("gradio")
+    import app.gradio_app as module
+
+    monkeypatch.setattr(module, "load_config", lambda _: configured)
+
+    def unavailable(*args, **kwargs):
+        raise ConfigurationError("test missing optional dependency")
+
+    monkeypatch.setattr(module, "build_pipeline", unavailable)
+    app = module.build_app()
+    try:
+        output, state = app.fns[0].fn(
+            "clip.mp4", "Real offline video", "none", False, "small", "", None
+        )
+        assert "test missing optional dependency" in output["error"]
+        assert state["runs"] == 1
+    finally:
+        app.close()
+
+
+@pytest.mark.integration
+def test_mock_ui_result_exports_and_gallery_are_isolated(monkeypatch, tmp_path) -> None:
+    pytest.importorskip("gradio")
+    from pathlib import Path
+
+    import app.gradio_app as module
+
+    config = module.load_config("configs/profiles/development.yaml")
+    monkeypatch.setattr(module, "load_config", lambda _: config)
+    monkeypatch.chdir(tmp_path)
+    app = module.build_app()
+    try:
+        first, state = app.fns[0].fn(
+            None, "MOCK engineering demo", "mock", False, "small", "", None
+        )
+        second, state = app.fns[0].fn(
+            None, "MOCK engineering demo", "mock", False, "small", "", state
+        )
+        images, report = module.present_result(second)
+        assert state["runs"] == 2
+        assert first["result_json"] != second["result_json"]
+        assert len(images) == 3
+        assert all(Path(path).is_relative_to(Path(report).parent) for path, _ in images)
+        assert Path(report).is_file()
+        assert module.present_result({"result_json": str(tmp_path / "private.json")}) == ([], None)
+        assert module.present_result({"error": "bad video"}) == ([], None)
+    finally:
+        app.close()

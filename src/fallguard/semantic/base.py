@@ -35,3 +35,7 @@ class SemanticProvider(ABC):
     @abstractmethod
     def review(self, request: SemanticReviewRequest) -> SemanticAssessment:
         """Review an event and return a schema-valid assessment."""
+
+    def close(self) -> None:
+        """Release provider resources without making a request."""
+        return None

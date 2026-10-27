@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import warnings
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -20,6 +21,9 @@ class DeviceInfo:
     gpu_memory_total_mib: int | None
     driver_visible: bool
     diagnostic: str
+    compute_capability: tuple[int, int] | None = None
+    compiled_cuda_arches: tuple[str, ...] = ()
+    cuda_arch_compatible: bool | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -34,11 +38,37 @@ def _driver_probe() -> tuple[bool, str | None, int | None]:
         "--format=csv,noheader,nounits",
     ]
     try:
-        result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=5)
+        result = subprocess.run(
+            command,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
         name, memory = [part.strip() for part in result.stdout.splitlines()[0].split(",", 1)]
         return True, name, int(memory)
     except (OSError, ValueError, subprocess.SubprocessError, IndexError):
         return True, None, None
+
+
+def cuda_architecture_compatible(
+    capability: tuple[int, int], compiled_arches: tuple[str, ...]
+) -> bool | None:
+    """Check declared SASS/PTX compatibility; this does not execute a CUDA kernel."""
+    if not compiled_arches:
+        return None
+    major, minor = capability
+    for arch in compiled_arches:
+        prefix, _, code = arch.partition("_")
+        if not code.isdigit():
+            continue
+        number = int(code)
+        if prefix == "sm" and number // 10 == major and number % 10 <= minor:
+            return True
+        if prefix == "compute" and number <= major * 10 + minor:
+            return True
+    return False
 
 
 def inspect_device(requested: str = "auto") -> DeviceInfo:
@@ -63,14 +93,35 @@ def inspect_device(requested: str = "auto") -> DeviceInfo:
         )
 
     cuda_available = bool(torch.cuda.is_available())
+    capability = None
+    arches: tuple[str, ...] = ()
+    compatible = None
+    gpu_name = driver_name
+    diagnostic = "PyTorch cannot currently use CUDA"
+    if cuda_available:
+        try:
+            index = int(requested.split(":", 1)[1]) if requested.startswith("cuda:") else 0
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                capability = torch.cuda.get_device_capability(index)
+                gpu_name = torch.cuda.get_device_name(index)
+                arches = tuple(torch.cuda.get_arch_list())
+            compatible = cuda_architecture_compatible(capability, arches)
+            diagnostic = (
+                f"GPU sm_{capability[0]}{capability[1]} is unsupported by this PyTorch build; "
+                "use a compatible environment such as .venv-1080ti"
+                if compatible is False
+                else "CUDA detected; compiled architecture check passed; no kernel was executed"
+                if compatible is True
+                else "CUDA detected; this build does not declare its compiled architectures"
+            )
+        except (RuntimeError, ValueError, AssertionError, IndexError) as exc:
+            cuda_available = False
+            diagnostic = f"CUDA device inspection failed: {exc}"
     resolved = (
         "cuda"
-        if requested == "auto" and cuda_available
+        if requested == "auto" and cuda_available and compatible is not False
         else ("cpu" if requested == "auto" else requested)
-    )
-    gpu_name = torch.cuda.get_device_name(0) if cuda_available else driver_name
-    diagnostic = (
-        "PyTorch CUDA is available" if cuda_available else "PyTorch cannot currently use CUDA"
     )
     return DeviceInfo(
         requested=requested,
@@ -83,4 +134,7 @@ def inspect_device(requested: str = "auto") -> DeviceInfo:
         gpu_memory_total_mib=driver_memory,
         driver_visible=driver_visible,
         diagnostic=diagnostic,
+        compute_capability=capability,
+        compiled_cuda_arches=arches,
+        cuda_arch_compatible=compatible,
     )

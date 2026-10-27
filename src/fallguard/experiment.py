@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -17,12 +18,19 @@ from fallguard.exceptions import FormalBenchmarkRejectedError
 
 def _command_output(command: list[str]) -> dict[str, Any]:
     try:
-        result = subprocess.run(command, check=False, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(
+            command,
+            check=False,
+            capture_output=True,
+            timeout=30,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
         return {
             "command": command,
             "returncode": result.returncode,
-            "stdout": result.stdout,
-            "stderr": result.stderr,
+            "stdout": result.stdout.decode("utf-8", errors="replace"),
+            "stderr": result.stderr.decode("utf-8", errors="replace"),
         }
     except (OSError, subprocess.SubprocessError) as exc:
         return {"command": command, "returncode": None, "error": str(exc)}

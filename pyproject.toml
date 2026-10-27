@@ -51,6 +51,7 @@ packages = ["src/fallguard", "app"]
 [tool.pytest.ini_options]
 addopts = "-ra -m 'not gpu and not api and not slow'"
 testpaths = ["tests"]
+cache_dir = ".tmp/pytest-cache"
 markers = [
   "unit: isolated deterministic behavior",
   "integration: multi-module or process integration without paid services",

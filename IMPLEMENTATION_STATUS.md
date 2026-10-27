@@ -1,5 +1,51 @@
 # Implementation Status
 
+## Current engineering update: 2026-10-22
+
+The project is a working finite-video research prototype. It is not yet a completed formal
+experiment or a continuous-monitoring service. The table and baseline below are retained as
+historical evidence; their August provider/blocker states do not describe the current runtime.
+
+| Surface | Current state | Evidence / remaining boundary |
+|---|---|---|
+| Small + local Qwen on GTX 1080 Ti | VERIFIED_INTEGRATION | October 18 reports cover CUDA, detector training/reload, 123 clips and 176 offline candidates; use `.venv-1080ti`, not the older incompatible CUDA environment |
+| Online keyframes | VERIFIED_INTEGRATION | Source/session/track-bound boxes and motion scores, disjoint before/during/after windows, explicit missing views, regression tests including multi-person crops |
+| Offline keyframes and semantic inputs | VERIFIED_INTEGRATION | Replayed all 123 S1-S3 videos / 25,544 frames from checked detector caches, rebuilding 176 track-bound candidates; 83 have all three views and 93 explicitly retain missing roles. Legacy cache provenance limits remain recorded |
+| Corrected offline local Qwen batch | VERIFIED_INTEGRATION | All 176 rebuilt candidates returned schema-valid assessments; 85 fall, 85 not_fall, 6 uncertain. These are model decisions, not accuracy or human ground truth; no cloud API was used |
+| Finite-video completion | VERIFIED_INTEGRATION | EOF flushes confirmed pending reviews once; active events are `truncated` at real video coordinates; unresolved candidates are not promoted |
+| Gradio configuration and isolation | VERIFIED_INTEGRATION | Configured weights, isolated runs, one queued local model task, retained-keyframe gallery and downloadable JSON; live HTTP/API checks verify images and report downloads |
+| Video errors and cleanup | VERIFIED_INTEGRATION | Empty/undecodable input, invalid PTS/FPS and nonfinite business metadata fail explicitly; frame scope is checked and model/buffer cleanup is idempotent, including error paths |
+| Local engineering profiling | VERIFIED_INTEGRATION | Nano/Small, four ablations, two complete S1 development clips: 16 real GPU profiles, including decode, EOF flush, latency quantiles and memory. No annotation files or accuracy claims |
+| Current candidate review page | VERIFIED_INTEGRATION | Supports one/two/three views, exposes actual frames/times, binds notes to input hashes and keeps model suggestions collapsed; headless browser rendered all 176 candidates without JavaScript errors |
+| Cloud privacy | VERIFIED_UNIT | UI cannot grant the configured image permission; text-only providers receive no images and do not request image-upload consent |
+| Software quality | VERIFIED_INTEGRATION | Repository format/lint and strict `mypy src app scripts` pass; use `scripts/check_project.py --run-quality` for current test counts and diagnostics |
+| Resume provenance | VERIFIED_UNIT | New resumable reports bind source and entry-point hashes; missing or stale provenance cannot be resumed; bundle builders no longer assign current runtime hashes to old outputs |
+| Label release | BLOCKED_EXTERNAL | Main labels and development snapshot differ; event boundaries and the signed rule/release still require adjudication. The checker reports differences without rewriting either version |
+| Formal final experiment | BLOCKED_EXTERNAL | Signed labels, complete grouped comparisons, frozen current implementation, and a reviewed S4 access history are still required |
+| Continuous camera monitoring | NOT_IMPLEMENTED | Finite uploaded/recorded clips only |
+| Paid cloud tests / QLoRA | Optional | Neither is a prerequisite for the current local-Qwen deliverable; cloud deployment or training claims require their own validation |
+
+Current local evidence is written to `artifacts/improvements-20261022/`; generated evidence remains
+outside Git. Source changes do not retroactively update the October 18 metrics or the Fall29
+locked-test results. See `BLOCKERS.md` for the remaining completion gates.
+
+Current QA commands and counts are recorded in
+`artifacts/improvements-20261022/remaining/project-readiness-final.json`.
+213 tests passed, two paid API tests were deselected, 162 Python files pass formatting and
+strict mypy passes for 100 source files. Ruff and compileall also pass. The only default-test
+warning is the known pinned ByteTrack deprecation. Earlier QA is preserved in
+`artifacts/improvements-20261022/project-readiness-final.json`.
+The October 22 GTX 1080 Ti UI callback completed the real Small-to-Qwen-to-alert path on one
+development video with three valid semantic assessments; the live UI probe returned HTTP 200.
+This is an integration smoke result, not an accuracy benchmark. Its report is
+`artifacts/improvements-20261022/gpu-demo/demo-full-qwen-smoke.json`.
+The subsequent engineering profiles and updated gallery/download checks are under
+`artifacts/improvements-20261022/remaining/`. These reports do not authorize formal scoring.
+The complete updated review page is `artifacts/improvements-20261022/remaining/review-current/review.html`;
+the engineering receipt is `artifacts/improvements-20261022/remaining/completion.json`.
+
+## Historical baseline
+
 Evidence date: 2026-08-11. Runtime evidence was collected on
 `/home/aidenwu/Documents/RFDETR-FallGuard` on the Legion host. Only these states are used:
 `VERIFIED_UNIT`, `VERIFIED_INTEGRATION`, `CODE_COMPLETE_UNVALIDATED`, `BLOCKED_EXTERNAL`, and

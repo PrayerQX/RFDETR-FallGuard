@@ -8,6 +8,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
+from fallguard.device import inspect_device
 from fallguard.threshold_selection import is_pending_threshold_lock, is_threshold_confirmation
 
 
@@ -97,18 +98,19 @@ def _fallen_audit_summary(path: Path) -> dict[str, Any] | None:
 
 def environment_status(root: str | Path = ".") -> dict[str, Any]:
     project_root = Path(root)
-    cuda: dict[str, Any] = {"available": False}
-    try:
-        import torch
-
-        cuda = {
-            "available": torch.cuda.is_available(),
-            "torch_version": torch.__version__,
-            "cuda_runtime": torch.version.cuda,
-            "device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
-        }
-    except ImportError:
-        cuda["detail"] = "torch package missing"
+    device = inspect_device()
+    cuda = {
+        "available": device.cuda_available and device.cuda_arch_compatible is not False,
+        "runtime_detected": device.cuda_available,
+        "torch_version": device.torch_version,
+        "cuda_runtime": device.cuda_runtime_version,
+        "device": device.gpu_name,
+        "compute_capability": device.compute_capability,
+        "compiled_architectures": device.compiled_cuda_arches,
+        "architecture_compatible": device.cuda_arch_compatible,
+        "resolved_device": device.resolved,
+        "detail": device.diagnostic,
+    }
     official = {}
     for variant in ("nano", "small"):
         weights = project_root / f"weights/official/rf-detr-{variant}.pth"

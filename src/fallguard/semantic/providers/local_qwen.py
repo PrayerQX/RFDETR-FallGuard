@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+from fallguard.device import inspect_device
 from fallguard.exceptions import (
     DependencyUnavailableError,
     ModelUnavailableError,
@@ -62,21 +63,32 @@ class LocalQwenProvider(SemanticProvider):
         if not self.model_path.exists():
             raise ModelUnavailableError(f"local Qwen model path does not exist: {self.model_path}")
         try:
+            import torch
             from transformers import AutoModelForMultimodalLM, AutoProcessor
         except ImportError as exc:
             raise DependencyUnavailableError("install .[local-vlm] for Local Qwen") from exc
         try:
-            self._processor = AutoProcessor.from_pretrained(  # type: ignore[no-untyped-call]
+            device = inspect_device()
+            if device.cuda_available and device.cuda_arch_compatible is False:
+                raise ModelUnavailableError(device.diagnostic)
+            self._processor = cast(Any, AutoProcessor).from_pretrained(
                 self.model_path,
                 local_files_only=True,
                 trust_remote_code=False,
             )
-            self._model = AutoModelForMultimodalLM.from_pretrained(
-                self.model_path,
-                device_map="auto",
-                local_files_only=True,
-                trust_remote_code=False,
-            )
+            load_options: dict[str, Any] = {
+                "device_map": "auto",
+                "local_files_only": True,
+                "trust_remote_code": False,
+            }
+            if torch.cuda.is_available() and torch.cuda.get_device_capability(0)[0] <= 6:
+                # Pascal cannot run the newer flash-attention paths; FP32 also exceeds 11 GiB.
+                load_options.update(
+                    dtype=torch.float16,
+                    device_map={"": 0},
+                    attn_implementation="eager",
+                )
+            self._model = AutoModelForMultimodalLM.from_pretrained(self.model_path, **load_options)
         except (OSError, RuntimeError, ValueError) as exc:
             raise ModelUnavailableError(f"failed to load Local Qwen: {exc}") from exc
 
@@ -135,3 +147,7 @@ class LocalQwenProvider(SemanticProvider):
             schema_valid=True,
             provider_success=True,
         )
+
+    def close(self) -> None:
+        self._model = None
+        self._processor = None

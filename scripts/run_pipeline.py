@@ -66,15 +66,39 @@ def main() -> None:
         ablation_mode=args.ablation,
     )
     assert pipeline.detector is not None
-    pipeline.detector.load()
+    frames = alerts = 0
     session_id = config.runtime.session_id or make_session_id(args.video.stem)
-    with VideoReader(
-        args.video, source_id=config.runtime.source_id, session_id=session_id
-    ) as reader:
-        for packet in reader.frames():
-            result = pipeline.process_frame(packet.image_bgr, packet.metadata)
-            append_jsonl(args.output_dir / "events.jsonl", result.events)
-            append_jsonl(args.output_dir / "alerts.jsonl", result.alerts)
+    try:
+        pipeline.detector.load()
+        with VideoReader(
+            args.video, source_id=config.runtime.source_id, session_id=session_id
+        ) as reader:
+            for packet in reader.frames():
+                result = pipeline.process_frame(packet.image_bgr, packet.metadata)
+                frames += 1
+                alerts += sum(item.should_alert for item in result.alerts)
+                append_jsonl(args.output_dir / "events.jsonl", result.events)
+                append_jsonl(args.output_dir / "alerts.jsonl", result.alerts)
+        final = pipeline.finish()
+        alerts += sum(item.should_alert for item in final.alerts)
+        append_jsonl(args.output_dir / "events.jsonl", final.events)
+        append_jsonl(args.output_dir / "alerts.jsonl", final.alerts)
+        print(
+            json.dumps(
+                {
+                    "mode": "REAL",
+                    "ablation": args.ablation,
+                    "session_id": session_id,
+                    "frames": frames,
+                    "unique_events": len(final.events),
+                    "alerts": alerts,
+                    "event_log_kind": "lifecycle_snapshots_grouped_by_event_id",
+                },
+                indent=2,
+            )
+        )
+    finally:
+        pipeline.close()
 
 
 if __name__ == "__main__":

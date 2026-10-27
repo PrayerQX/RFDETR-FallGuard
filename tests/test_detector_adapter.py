@@ -1,14 +1,33 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
 from fallguard.detection.rfdetr_adapter import RFDETRDetector
-from fallguard.exceptions import ConfigurationError, UnsupportedConfigurationError
+from fallguard.exceptions import (
+    ConfigurationError,
+    ModelUnavailableError,
+    UnsupportedConfigurationError,
+)
 from fallguard.schemas import DetectionMode, FrameMetadata
 from tests.fakes.detector import FakeRFDETRModel
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def available_cuda(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "fallguard.detection.rfdetr_adapter.inspect_device",
+        lambda requested: SimpleNamespace(
+            cuda_available=True,
+            cuda_arch_compatible=True,
+            resolved="cuda" if requested == "auto" else requested,
+            diagnostic="synthetic supported CUDA for an isolated loader contract test",
+        ),
+    )
 
 
 class FakeCheckpointFactory:
@@ -100,7 +119,7 @@ def test_detection_evaluation_is_delegated_to_official_model(development_config,
 
 
 def test_posture_checkpoint_uses_official_checkpoint_loader(
-    development_config, tmp_path, monkeypatch
+    development_config, tmp_path, monkeypatch, available_cuda
 ) -> None:
     checkpoint = tmp_path / "checkpoint_best_total.pth"
     checkpoint.touch()
@@ -124,7 +143,7 @@ def test_posture_checkpoint_uses_official_checkpoint_loader(
 
 
 def test_posture_checkpoint_rejects_non_contiguous_class_ids(
-    development_config, tmp_path, monkeypatch
+    development_config, tmp_path, monkeypatch, available_cuda
 ) -> None:
     checkpoint = tmp_path / "checkpoint_best_total.pth"
     checkpoint.touch()
@@ -143,7 +162,7 @@ def test_posture_checkpoint_rejects_non_contiguous_class_ids(
 
 
 def test_posture_checkpoint_rejects_class_order_mismatch(
-    development_config, tmp_path, monkeypatch
+    development_config, tmp_path, monkeypatch, available_cuda
 ) -> None:
     checkpoint = tmp_path / "checkpoint_best_total.pth"
     checkpoint.touch()
@@ -162,7 +181,7 @@ def test_posture_checkpoint_rejects_class_order_mismatch(
 
 
 def test_training_load_uses_pretrained_factory_not_checkpoint_metadata(
-    development_config, tmp_path, monkeypatch
+    development_config, tmp_path, monkeypatch, available_cuda
 ) -> None:
     official_weights = tmp_path / "rf-detr-nano.pth"
     official_weights.touch()
@@ -183,3 +202,29 @@ def test_training_load_uses_pretrained_factory_not_checkpoint_metadata(
         "device": "cuda:0",
         "pretrain_weights": str(official_weights),
     }
+
+
+@pytest.mark.parametrize("device", ["auto", "cuda:0"])
+def test_real_loader_falls_back_only_for_auto_device(
+    development_config, monkeypatch, device
+) -> None:
+    config = development_config.detector.model_copy(update={"allow_weight_download": True})
+    detector = RFDETRDetector(config, device=device)
+    FakeTrainingFactory.init_call = None
+    monkeypatch.setattr(detector, "_official_factory", lambda: FakeTrainingFactory)
+    monkeypatch.setattr(
+        "fallguard.detection.rfdetr_adapter.inspect_device",
+        lambda _: SimpleNamespace(
+            cuda_available=True,
+            cuda_arch_compatible=False,
+            resolved="cpu" if device == "auto" else device,
+            diagnostic="synthetic unsupported CUDA architecture",
+        ),
+    )
+    if device == "auto":
+        detector.load()
+        assert FakeTrainingFactory.init_call == {"device": "cpu"}
+    else:
+        with pytest.raises(ModelUnavailableError, match="unsupported CUDA architecture"):
+            detector.load()
+        assert FakeTrainingFactory.init_call is None

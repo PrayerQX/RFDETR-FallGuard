@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +31,7 @@ class VideoReader:
     def __enter__(self) -> VideoReader:
         self._capture = cv2.VideoCapture(str(self.path))
         if not self._capture.isOpened():
+            self.close()
             raise FallGuardError(f"cannot open video: {self.path}")
         return self
 
@@ -41,7 +43,7 @@ class VideoReader:
         if self._capture is None:
             raise RuntimeError("VideoReader must be opened")
         value = float(self._capture.get(cv2.CAP_PROP_FPS))
-        return value if value > 0 else 0.0
+        return value if math.isfinite(value) and value > 0 else 0.0
 
     def frames(self) -> Iterator[FramePacket]:
         if self._capture is None:
@@ -52,15 +54,19 @@ class VideoReader:
         while True:
             ok, image = self._capture.read()
             if not ok:
+                if frame_id == 0:
+                    raise FallGuardError(f"video contains no decodable frames: {self.path}")
                 break
+            if image is None or image.ndim != 3 or image.size == 0:
+                raise FallGuardError(f"decoder returned an invalid frame {frame_id}: {self.path}")
             timestamp = float(self._capture.get(cv2.CAP_PROP_POS_MSEC)) / 1000.0
-            if timestamp <= previous_timestamp:
+            if not math.isfinite(timestamp) or timestamp < 0 or timestamp <= previous_timestamp:
                 if fps <= 0:
                     raise NonMonotonicTimestampError(
                         "video reports non-monotonic timestamps and no valid FPS fallback"
                     )
                 timestamp = frame_id / fps
-            if timestamp <= previous_timestamp:
+            if not math.isfinite(timestamp) or timestamp <= previous_timestamp:
                 raise NonMonotonicTimestampError("video timestamps are not strictly increasing")
             height, width = image.shape[:2]
             yield FramePacket(

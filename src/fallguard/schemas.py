@@ -16,7 +16,7 @@ PositiveInt = Annotated[int, Field(gt=0)]
 
 
 class StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", validate_assignment=True)
+    model_config = ConfigDict(extra="forbid", validate_assignment=True, allow_inf_nan=False)
 
 
 class DetectionMode(str, Enum):
@@ -145,6 +145,7 @@ class EventStatus(str, Enum):
     COOLDOWN = "cooldown"
     RESOLVED = "resolved"
     TIMED_OUT = "timed_out"
+    TRUNCATED = "truncated"
 
 
 class ImageRef(StrictModel):

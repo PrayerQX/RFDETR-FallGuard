@@ -68,5 +68,8 @@ def run_mock_vertical_slice(
         combined.events.extend(result.events)
         combined.semantic_assessments.extend(result.semantic_assessments)
         combined.alerts.extend(result.alerts)
+    final = pipeline.finish()
+    combined.semantic_assessments.extend(final.semantic_assessments)
+    combined.alerts.extend(final.alerts)
     combined.events = pipeline.event_manager.all_events()
     return combined

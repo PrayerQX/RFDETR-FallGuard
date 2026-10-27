@@ -6,6 +6,7 @@ import hashlib
 import re
 import subprocess
 from pathlib import Path
+from typing import Any
 
 from fallguard.exceptions import ConfigurationError
 
@@ -35,6 +36,24 @@ def pipeline_implementation_sha256(project_root: Path) -> str:
     return _hash_named_blobs(
         [(str(source.relative_to(project_root)), source.read_bytes()) for source in sources]
     )
+
+
+def execution_fingerprint(project_root: Path, script: Path) -> str:
+    """Bind a resumable run to both its entry point and the current implementation."""
+    return _hash_named_blobs(
+        [
+            ("pipeline", pipeline_implementation_sha256(project_root).encode("ascii")),
+            (script.name, script.read_bytes()),
+        ]
+    )
+
+
+def require_matching_execution(report: dict[str, Any], expected: str) -> None:
+    if report.get("execution_fingerprint") != expected:
+        raise ConfigurationError(
+            "Cached output has missing or different implementation provenance; "
+            "choose a fresh output directory and preserve the historical run"
+        )
 
 
 def runtime_core_sha256(project_root: Path) -> str:

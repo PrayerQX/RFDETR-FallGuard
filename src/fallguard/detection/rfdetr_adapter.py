@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 
 from fallguard.config import DetectorConfig
+from fallguard.device import inspect_device
 from fallguard.exceptions import (
     ConfigurationError,
     DependencyUnavailableError,
@@ -65,9 +66,7 @@ class RFDETRDetector:
         official_factory = self._official_factory() if self._model_factory is None else None
         factory = self._model_factory or official_factory
         assert factory is not None
-        kwargs: dict[str, Any] = {}
-        if self.device != "auto":
-            kwargs["device"] = self.device
+        kwargs = self._device_options()
         if (
             self._model_factory is None
             and self.config.mode == DetectionMode.POSTURE_MULTICLASS
@@ -121,12 +120,20 @@ class RFDETRDetector:
             )
 
         factory = self._model_factory or self._official_factory()
-        kwargs: dict[str, Any] = {}
-        if self.device != "auto":
-            kwargs["device"] = self.device
+        kwargs = self._device_options()
         if self.config.weights_path is not None:
             kwargs["pretrain_weights"] = str(self.config.weights_path)
         self._model = factory(**kwargs)
+
+    def _device_options(self) -> dict[str, Any]:
+        if self._model_factory is not None:
+            return {} if self.device == "auto" else {"device": self.device}
+        device = inspect_device(self.device)
+        if self.device.startswith("cuda") and (
+            not device.cuda_available or device.cuda_arch_compatible is False
+        ):
+            raise ModelUnavailableError(device.diagnostic)
+        return {"device": device.resolved}
 
     def _official_factory(self) -> type[Any]:
         try:

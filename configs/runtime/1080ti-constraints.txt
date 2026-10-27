@@ -1,0 +1,10 @@
+# Install the CUDA 12.6 wheels first; never upgrade to cu128 on Pascal.
+torch==2.11.0+cu126
+torchvision==0.26.0+cu126
+rfdetr==1.9.1
+transformers==5.15.0
+supervision==0.30.0
+numpy==2.4.4
+Pillow==12.2.0
+accelerate==1.4.0
+setuptools==81.0.0
