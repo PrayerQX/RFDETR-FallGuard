@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,15 @@ from fallguard.pipeline import FallGuardPipeline
 from fallguard.session import make_session_id
 from fallguard.status import environment_status
 from fallguard.video import VideoReader
+
+
+def source_video_info(path: Path) -> dict[str, str]:
+    """Identify the local input used by an exported result."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return {"path": str(path.resolve()), "sha256": digest.hexdigest()}
 
 
 def persist_result(output: dict[str, Any], run_dir: Path) -> dict[str, Any]:
@@ -37,7 +47,19 @@ def present_result(output: dict[str, Any]) -> tuple[list[tuple[str, str]], str |
     if not target.is_file():
         return [], None
     images: list[tuple[str, str]] = []
+
+    def add_scene(role: str, metadata: dict[str, Any], track_id: int) -> None:
+        path_value = metadata.get(f"five_view_{role}_path")
+        if metadata.get("five_view_status") != "verified" or not path_value:
+            return
+        path = Path(path_value).resolve()
+        if path.is_file() and path.is_relative_to(target.parent):
+            count = metadata.get("context_view_count", 5)
+            images.append((str(path), f"Track {track_id} · scene {role} · {count}-view"))
+
     for event in output.get("events", []):
+        metadata = event.get("metadata", {})
+        add_scene("before", metadata, event["track_id"])
         for view in event.get("keyframes", []):
             reference = view.get("person_crop") or view.get("full_frame")
             if not reference or not reference.get("retained", True):
@@ -49,6 +71,7 @@ def present_result(output: dict[str, Any]) -> tuple[list[tuple[str, str]], str |
                     f"frame {view['frame_id']} · {view['timestamp_seconds']:.2f}s"
                 )
                 images.append((str(path), caption))
+        add_scene("after", metadata, event["track_id"])
     return images, str(target)
 
 
@@ -161,6 +184,7 @@ def build_app(config_path: str = "configs/profiles/development.yaml") -> Any:
             alerts = []
             frames = 0
             video = Path(video_path)
+            input_video = source_video_info(video)
             with VideoReader(
                 video,
                 source_id=config.runtime.source_id,
@@ -175,11 +199,10 @@ def build_app(config_path: str = "configs/profiles/development.yaml") -> Any:
                 "mode": "REAL",
                 "session_id": run_id,
                 "frames": frames,
+                "input_video": input_video,
                 "semantic_provider": provider,
                 "formal_benchmark_eligible": False,
-                "events": [
-                    item.model_dump(mode="json") for item in pipeline.event_manager.all_events()
-                ],
+                "events": [item.model_dump(mode="json") for item in pipeline.all_events()],
                 "alerts": [item.model_dump(mode="json") for item in alerts],
             }
             session["events"] = output["events"]

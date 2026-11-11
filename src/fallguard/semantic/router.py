@@ -33,6 +33,12 @@ class SemanticReviewRouter:
                 first_failure = first_failure or "mock provider is disabled"
                 continue
             prepared = self._prepare_request(request, provider)
+            if request.require_all_images and len(prepared.image_refs) != len(request.image_refs):
+                failure = f"{name}: provider cannot accept all required images"
+                first_failure = first_failure or failure
+                if not self.config.allow_fallback:
+                    raise ProviderUnavailableError(failure)
+                continue
             try:
                 assessment = provider.review(prepared)
             except FallGuardError as exc:

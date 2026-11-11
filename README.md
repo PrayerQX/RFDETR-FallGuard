@@ -8,6 +8,10 @@ alerts.
 > subject-grouped cascade validation. Checkpoints, datasets, and generated reports stay outside
 > Git. No scientific generalization claim is bundled.
 
+当前工程验收记录更新于 **2026-11-12**：格式、Ruff、严格类型检查和 232 项测试通过；
+123 段开发视频缓存回放及两个真实模型 HTTP 页面用例通过。源码快照、复现命令与验证边界见
+[工程验证记录](docs/engineering_validation_20261112.md)。人工标注发布与正式独立评估仍待完成。
+
 ## Windows / GTX 1080 Ti
 
 本机开发检查使用 `.venv`；Small 和 Qwen 的 GPU 演示使用已经验证的独立

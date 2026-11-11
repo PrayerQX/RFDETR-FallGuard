@@ -72,7 +72,7 @@ def replay_cached_video(
                 f"decoded frame count {frames} differs from manifest {expected_frames}"
             )
         pipeline.finish()
-        return pipeline.event_manager.all_events(), frames
+        return pipeline.all_events(), frames
     finally:
         pipeline.close()
 

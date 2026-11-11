@@ -6,6 +6,21 @@ from fallguard.config import AlertConfig
 from fallguard.schemas import AlertDecision, FallEvent, MotionState, SemanticAssessment
 
 
+def has_complete_views(event: FallEvent) -> bool:
+    views = {
+        frame.role.value: frame
+        for frame in event.keyframes
+        if frame.person_crop is not None or frame.full_frame is not None
+    }
+    if not all(role in views for role in ("before", "during", "after")):
+        return False
+    before, during, after = (views[role] for role in ("before", "during", "after"))
+    return (
+        before.frame_id < during.frame_id < after.frame_id
+        and before.timestamp_seconds < during.timestamp_seconds < after.timestamp_seconds
+    )
+
+
 class AlertManager:
     def __init__(self, config: AlertConfig) -> None:
         self.config = config
@@ -34,6 +49,9 @@ class AlertManager:
             reasons.append("application policy alerts on semantic uncertainty")
         else:
             reasons.append(f"application policy does not alert for semantic {semantic.decision}")
+        if self.config.require_complete_views_for_alert and not has_complete_views(event):
+            should_alert = False
+            reasons.append("incomplete chronological three-view evidence; requires review")
         if semantic is not None and semantic.model_recommends_alert is not None:
             reasons.append(
                 "provider recommendation recorded as evidence="

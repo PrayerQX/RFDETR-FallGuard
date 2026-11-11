@@ -14,6 +14,7 @@ from fallguard.alert import AlertManager
 from fallguard.detection.base import Detector
 from fallguard.events.keyframes import BoundedFrameBuffer, BoundingBox, BufferedFrame, TrackKey
 from fallguard.events.manager import EventManager
+from fallguard.events.motion_recheck import MotionRecheck
 from fallguard.exceptions import FallGuardError, ProviderUnavailableError
 from fallguard.schemas import (
     AlertDecision,
@@ -26,6 +27,7 @@ from fallguard.schemas import (
     TrackedDetection,
     TransitionRecord,
 )
+from fallguard.semantic.five_view import FiveViewConfirmation
 from fallguard.semantic.requests import event_context
 from fallguard.semantic.router import SemanticReviewRouter
 from fallguard.temporal.features import TemporalFeatureExtractor, initial_feature
@@ -85,6 +87,32 @@ class FallGuardPipeline:
         self._last_metadata: FrameMetadata | None = None
         self._finished = False
         self._closed = False
+        self._motion_recheck = (
+            MotionRecheck(
+                frame_buffer.event_config, frame_buffer.privacy_config, self.keyframe_output_dir
+            )
+            if frame_buffer.event_config.motion_recheck_enabled and ablation_mode == "full"
+            else None
+        )
+        self._five_view = None
+        if semantic_router.config.incomplete_context_confirmation_enabled and (
+            not semantic_router.config.five_view_confirmation_enabled
+            or not alert_manager.config.require_complete_views_for_alert
+        ):
+            raise ValueError(
+                "incomplete context confirmation requires five-view and three-view gate"
+            )
+        if semantic_router.config.five_view_confirmation_enabled:
+            if semantic_router.config.provider == "none" or semantic_router.config.max_images < 5:
+                raise ValueError(
+                    "five-view confirmation requires a semantic provider and max_images >= 5"
+                )
+            if not frame_buffer.privacy_config.retain_full_frames:
+                raise ValueError("five-view confirmation requires retained full-scene thumbnails")
+            self._five_view = FiveViewConfirmation(
+                self.keyframe_output_dir,
+                allow_incomplete=semantic_router.config.incomplete_context_confirmation_enabled,
+            )
 
     def process_frame(self, image_bgr: np.ndarray, metadata: FrameMetadata) -> PipelineResult:
         self._validate_frame(metadata)
@@ -167,6 +195,14 @@ class FallGuardPipeline:
             result.events.append(event)
         if self.ablation_mode == "full":
             self._review_ready_events(metadata.timestamp_seconds, result)
+            if self._motion_recheck is not None:
+                frame = self.frame_buffer._frames[-1]
+                for event in self._motion_recheck.update(
+                    self.frame_buffer, frame, self.event_manager.active_events()
+                ):
+                    result.events.append(event)
+                    self._review_event(event, metadata.timestamp_seconds, result)
+            self._complete_five_view(metadata.timestamp_seconds, result)
         return result
 
     def _accept_frame(self, metadata: FrameMetadata) -> None:
@@ -200,8 +236,16 @@ class FallGuardPipeline:
         result = PipelineResult()
         if self.ablation_mode == "full":
             self._review_ready_events(self._last_metadata.timestamp_seconds, result, force=True)
-        result.events = self.event_manager.all_events()
+            self._complete_five_view(self._last_metadata.timestamp_seconds, result, force=True)
+        result.events = self.all_events()
         return result
+
+    def all_events(self) -> list[FallEvent]:
+        """Return lifecycle events and any completed optional motion rechecks."""
+        events = self.event_manager.all_events()
+        if self._motion_recheck is not None:
+            events.extend(self._motion_recheck.events)
+        return events
 
     def close(self) -> None:
         """Release resources on success or failure without flushing or calling a provider."""
@@ -236,41 +280,98 @@ class FallGuardPipeline:
             with self.timing.time("keyframe"):
                 keyframes = self.frame_buffer.select_and_persist(event, self.keyframe_output_dir)
                 event = self.event_manager.add_keyframes(event.event_id, keyframes)
-            request = SemanticReviewRequest(
-                event=event,
-                text_context=self._event_context(event),
-                image_refs=[
-                    reference
-                    for item in event.keyframes
-                    for reference in (item.person_crop or item.full_frame,)
-                    if reference is not None
-                ],
-                cloud_image_consent=self.cloud_image_consent,
+            self._review_event(event, now_seconds, result)
+            self._reviewed_event_ids.add(event.event_id)
+
+    def _review_event(self, event: FallEvent, now_seconds: float, result: PipelineResult) -> None:
+        request = SemanticReviewRequest(
+            event=event,
+            text_context=self._event_context(event),
+            image_refs=[
+                reference
+                for item in event.keyframes
+                for reference in (item.person_crop or item.full_frame,)
+                if reference is not None
+            ],
+            cloud_image_consent=self.cloud_image_consent,
+        )
+        semantic: SemanticAssessment | None = None
+        try:
+            if not request.image_refs and self.semantic_router.config.provider != "none":
+                raise ProviderUnavailableError("no event-person keyframe images are available")
+            if self.semantic_router.config.provider != "none":
+                with self.timing.time("semantic"):
+                    semantic = self.semantic_router.review(request)
+                result.semantic_assessments.append(semantic)
+        except FallGuardError as exc:
+            LOGGER.warning(
+                "semantic review unavailable: %s: %s",
+                type(exc).__name__,
+                exc,
+                extra={"event_id": event.event_id, "stage": "semantic"},
             )
-            semantic: SemanticAssessment | None = None
+        temporal_state = self._event_state(event)
+        with self.timing.time("alert"):
+            alert = self.alert_manager.decide(event, temporal_state, semantic)
+            incomplete_candidate = (
+                self.semantic_router.config.incomplete_context_confirmation_enabled
+                and semantic is not None
+                and semantic.provider_success
+                and semantic.schema_valid
+                and semantic.decision == "fall"
+                and self.alert_manager.config.alert_on_semantic_fall
+                and sum(bool(f.person_crop or f.full_frame) for f in event.keyframes) == 2
+            )
+            if self._five_view is not None and (alert.should_alert or incomplete_candidate):
+                if semantic is not None:
+                    event.metadata["three_view_decision"] = semantic.decision
+                    if semantic.confidence is not None:
+                        event.metadata["three_view_confidence"] = semantic.confidence
+                if self._five_view.schedule(event, alert, self.frame_buffer):
+                    self.timing.record(
+                        "event_trigger_video_time",
+                        max(0.0, now_seconds - event.start_time) * 1000.0,
+                    )
+                    return
+                event.metadata["five_view_status"] = "fallback_no_before_context"
+                alert.reasons.append("five-view context unavailable; original alert retained")
+            result.alerts.append(alert)
+        self.timing.record(
+            "event_trigger_video_time",
+            max(0.0, now_seconds - event.start_time) * 1000.0,
+        )
+
+    def _complete_five_view(
+        self, now_seconds: float, result: PipelineResult, *, force: bool = False
+    ) -> None:
+        if self._five_view is None:
+            return
+        for event, alert, assessment in self._five_view.ready(
+            self.frame_buffer, now_seconds, self.semantic_router, self.alert_manager, force=force
+        ):
             try:
-                if not request.image_refs and self.semantic_router.config.provider != "none":
-                    raise ProviderUnavailableError("no event-person keyframe images are available")
-                if self.semantic_router.config.provider != "none":
-                    with self.timing.time("semantic"):
-                        semantic = self.semantic_router.review(request)
-                    result.semantic_assessments.append(semantic)
-            except FallGuardError as exc:
-                LOGGER.warning(
-                    "semantic review unavailable: %s: %s",
-                    type(exc).__name__,
-                    exc,
-                    extra={"event_id": event.event_id, "stage": "semantic"},
+                current_event = self.event_manager.get(event.event_id)
+            except KeyError:
+                # Motion-recheck events are stored by the recheck component itself.
+                current_event = event
+            if current_event is not event:
+                current_event.metadata.update(
+                    {
+                        key: value
+                        for key, value in event.metadata.items()
+                        if key.startswith(("five_view_", "three_view_"))
+                        or key == "context_view_count"
+                    }
                 )
-            temporal_state = self._event_state(event)
-            with self.timing.time("alert"):
-                alert = self.alert_manager.decide(event, temporal_state, semantic)
-                result.alerts.append(alert)
+            event = current_event
+            result.events.append(event)
+            result.alerts.append(alert)
             self.timing.record(
-                "event_trigger_video_time",
+                "five_view_confirmation_video_time",
                 max(0.0, now_seconds - event.start_time) * 1000.0,
             )
-            self._reviewed_event_ids.add(event.event_id)
+            if assessment is not None:
+                result.semantic_assessments.append(assessment)
 
     @staticmethod
     def _event_context(event: FallEvent) -> str:

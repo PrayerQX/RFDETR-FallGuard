@@ -81,6 +81,9 @@ class EventConfig(ConfigSection):
     ring_buffer_frames: int = Field(gt=0)
     before_offset_seconds: float = Field(ge=0.0)
     after_offset_seconds: float = Field(ge=0.0)
+    motion_recheck_enabled: bool = False
+    motion_recheck_threshold: float = Field(default=0.1, gt=0.0)
+    motion_recheck_cooldown_seconds: float = Field(default=2.0, gt=0.0)
 
 
 class SemanticConfig(ConfigSection):
@@ -97,12 +100,15 @@ class SemanticConfig(ConfigSection):
     openai_base_url: str | None = None
     deepseek_base_url: str = "https://api.deepseek.com"
     local_model_path: Path | None = None
+    five_view_confirmation_enabled: bool = False
+    incomplete_context_confirmation_enabled: bool = False
 
 
 class AlertConfig(ConfigSection):
     alert_on_semantic_fall: bool = True
     alert_on_semantic_uncertain: bool = False
     high_temporal_risk_can_alert: bool = False
+    require_complete_views_for_alert: bool = False
 
 
 class PrivacyConfig(ConfigSection):

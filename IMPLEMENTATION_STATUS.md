@@ -1,6 +1,36 @@
 # Implementation Status
 
-## Current engineering update: 2026-10-22
+## Current engineering update: 2026-11-12
+
+The finite-video research prototype passes its current engineering checks. Formal research
+acceptance is still blocked by human label/release decisions and independent evaluation.
+Validation began on November 11; evidence is in `artifacts/engineering-20261111/`.
+See [the validation and snapshot receipt](docs/engineering_validation_20261112.md).
+
+| Surface | Current state | Evidence / remaining boundary |
+|---|---|---|
+| Software quality | VERIFIED_INTEGRATION | 190 files pass formatting; Ruff passes; strict mypy passes for 124 source files; 232 tests pass, 2 paid API tests deselected; compileall passes |
+| Motion recheck and keyframes | VERIFIED_INTEGRATION | Current implementation replayed all 123 S1-S3 videos / 25,544 frames with checked historical detections, producing 176 original events and 89 motion recheck candidates; no new detector/Qwen inference in this replay |
+| Four/five-view confirmation | VERIFIED_INTEGRATION | Existing tests cover chronological real views, waiting, missing context, provider capacity, fallback and incomplete-view gating; real local-model UI checks use the context experiment configuration |
+| Real Gradio HTTP | VERIFIED_INTEGRATION | S2/fall/08: 181 frames, alert, 7 gallery images; S2/adl/22: 182 frames, no alert, 15 images; both image delivery and JSON downloads pass; source/config fingerprints remain unchanged |
+| Experimental context builder | VERIFIED_INTEGRATION | Motion-candidate extraction and both full-scene / expanded-crop modes pass on S2/fall/08 with the expected bounding-box-bearing candidate input |
+| Engineering version snapshot | VERIFIED_INTEGRATION | Source ZIP, per-file SHA-256 manifest, runtime/model/data hashes, environment package lists and post-validation verification preserved locally; existing uncommitted and untracked work is included without creating a Git commit |
+| Last full real-model development evaluation | HISTORICAL_DEVELOPMENT_EVIDENCE | October 28 archived implementation: 123 videos, TP=59 / FP=4 / FN=3 / TN=57, video F1=94.4%; tuning data, not an independent score or a fresh full inference run of this snapshot |
+| Human annotation release | BLOCKED_EXTERNAL | Development snapshot has 123 human-confirmed video decisions, 15 event rows awaiting adjudication and two positive videos lacking event rows; main/snapshot differences and signed rules remain unresolved |
+| Formal grouped evaluation | BLOCKED_EXTERNAL | Requires a signed label release, declared comparisons/ablations, event/delay scoring and reviewed S4 access history |
+| Continuous camera monitoring | NOT_IMPLEMENTED | Current delivery handles finite uploaded/recorded videos; streaming and continuous-run acceptance are separate |
+| Paid cloud tests / QLoRA | Optional | Neither is required for the current local-Qwen delivery |
+
+The GPU checks use `.venv-1080ti`; `.venv` is used for quality checks. The known pinned
+Supervision ByteTrack deprecation remains a warning, not a failed test. No paid API was called,
+no annotations were rewritten, and no S4 video was opened in this engineering validation.
+The intentionally unfilled end of `subject-2/fall/18` remains unchanged.
+
+This snapshot fixes format/type defects without changing thresholds, prompts or alert policy.
+Current reports bind the exact source used for the run; they do not upgrade old accuracy
+results to current or independent evidence. The October 22 section below is historical.
+
+## Historical engineering update: 2026-10-22
 
 The project is a working finite-video research prototype. It is not yet a completed formal
 experiment or a continuous-monitoring service. The table and baseline below are retained as

@@ -1,15 +1,21 @@
 # Remaining Completion Gates
 
-Updated: 2026-10-22. Software readiness and research acceptance are separate. Use
-`python scripts/check_project.py --run-quality` to inspect both without calling a paid API or
-modifying annotations. The October 18 local Qwen integration is complete; it is no longer an
-external blocker. The older table below is retained only as historical context.
+Updated: 2026-11-12. Software readiness and research acceptance are separate. The format,
+lint and strict-type regressions identified on November 11 are repaired. Current quality
+checks pass (232 tests, 2 paid tests deselected), all 123 S1-S3 videos pass cached replay,
+and two real local-model Gradio HTTP cases pass. The current engineering source is frozen in
+a verified local archive; see [validation evidence](docs/engineering_validation_20261112.md).
+
+Use `python scripts/check_project.py --run-quality` to inspect the current state without
+calling a paid API or modifying annotations. A passed software check and engineering snapshot
+do not constitute a signed label release, formal experiment freeze or independent accuracy
+claim. The older table below is retained only as historical context.
 
 | Item | Current state | Evidence needed to complete |
 |---|---|---|
-| Authoritative development labels | BLOCKED_EXTERNAL | Resolve main-directory versus development-snapshot differences, missing events, boundary/censoring decisions and unresolved segments; preserve the originals and audit the chosen version |
+| Authoritative development labels | BLOCKED_EXTERNAL | 123 development video decisions are human-confirmed; adjudicate 15 pending event rows and two missing positive-video events, reconcile main/snapshot differences and censoring, preserve the intentional open end for S2/fall/18 |
 | Human-signed label release | BLOCKED_EXTERNAL | Freeze rules, included/excluded videos and matching thresholds; supply the signed release with matching file hashes |
-| Final grouped experiments | PENDING_VALIDATED_LABELS | Complete predeclared grouped comparisons and ablations, freeze one current complete configuration, and record source/model/data fingerprints |
+| Final grouped experiments | PENDING_VALIDATED_LABELS | Use a signed label release and predeclared configuration/comparisons/ablations; bind new results to the engineering snapshot and model/data hashes. The October 28 full-run metrics remain historical development evidence |
 | S4 test independence | BLOCKED_EXTERNAL | Audit existing S4 review material, access times, reviewers and model-selection history before claiming an independent test |
 | Detection/alert delay | BLOCKED_EXTERNAL | Confirmed onset labels, actual trigger timestamps and checked video PTS; clip labels or frame-index error alone are insufficient |
 | External real-world generalization | CONDITIONAL | An untouched real-scene cohort with reviewed labels, if this claim is part of delivery |

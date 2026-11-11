@@ -146,6 +146,7 @@ class EventStatus(str, Enum):
     RESOLVED = "resolved"
     TIMED_OUT = "timed_out"
     TRUNCATED = "truncated"
+    WINDOW_CLOSED = "window_closed"
 
 
 class ImageRef(StrictModel):
@@ -215,6 +216,7 @@ class SemanticReviewRequest(StrictModel):
     text_context: str = Field(min_length=1)
     image_refs: list[ImageRef] = Field(default_factory=list)
     cloud_image_consent: bool = False
+    require_all_images: bool = False
 
 
 class SemanticAssessment(StrictModel):
