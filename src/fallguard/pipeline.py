@@ -12,6 +12,8 @@ import numpy as np
 
 from fallguard.alert import AlertManager
 from fallguard.detection.base import Detector
+from fallguard.events.cross_track import identity_switch_at_onset
+from fallguard.events.fall_end import FallEndEstimator
 from fallguard.events.keyframes import BoundedFrameBuffer, BoundingBox, BufferedFrame, TrackKey
 from fallguard.events.manager import EventManager
 from fallguard.events.motion_recheck import MotionRecheck
@@ -87,6 +89,18 @@ class FallGuardPipeline:
         self._last_metadata: FrameMetadata | None = None
         self._finished = False
         self._closed = False
+        self._notified_episodes: dict[tuple[str, str, int, str], str] = {}
+        self._notified_episode_roots: dict[str, str] = {}
+        self._cross_track_endpoint_donors: dict[str, set[str]] = {}
+        self._fall_end = (
+            FallEndEstimator(
+                frame_buffer.event_config,
+                state_machine.posture_groups.get("fall", set())
+                | state_machine.posture_groups.get("lying", set()),
+            )
+            if frame_buffer.event_config.fall_end_estimation_enabled
+            else None
+        )
         self._motion_recheck = (
             MotionRecheck(
                 frame_buffer.event_config, frame_buffer.privacy_config, self.keyframe_output_dir
@@ -193,6 +207,11 @@ class FallGuardPipeline:
         )
         for event in self.event_manager.tick(metadata.timestamp_seconds, metadata.frame_id):
             result.events.append(event)
+        if self._fall_end is not None:
+            for event in self.event_manager.all_events():
+                if event.end_frame is not None:
+                    self._fall_end.mark_unavailable(event)
+            result.events.extend(self._fall_end.update(self.event_manager.active_events(), tracked))
         if self.ablation_mode == "full":
             self._review_ready_events(metadata.timestamp_seconds, result)
             if self._motion_recheck is not None:
@@ -233,10 +252,14 @@ class FallGuardPipeline:
         if self._last_metadata is None:
             return PipelineResult()
         self.event_manager.finish(self._last_metadata)
+        if self._fall_end is not None:
+            for event in self.event_manager.all_events():
+                self._fall_end.mark_unavailable(event)
         result = PipelineResult()
         if self.ablation_mode == "full":
             self._review_ready_events(self._last_metadata.timestamp_seconds, result, force=True)
             self._complete_five_view(self._last_metadata.timestamp_seconds, result, force=True)
+        self._propagate_cross_track_endpoints()
         result.events = self.all_events()
         return result
 
@@ -335,7 +358,7 @@ class FallGuardPipeline:
                     return
                 event.metadata["five_view_status"] = "fallback_no_before_context"
                 alert.reasons.append("five-view context unavailable; original alert retained")
-            result.alerts.append(alert)
+            self._append_alert(event, alert, result)
         self.timing.record(
             "event_trigger_video_time",
             max(0.0, now_seconds - event.start_time) * 1000.0,
@@ -365,13 +388,126 @@ class FallGuardPipeline:
                 )
             event = current_event
             result.events.append(event)
-            result.alerts.append(alert)
+            self._append_alert(event, alert, result)
             self.timing.record(
                 "five_view_confirmation_video_time",
                 max(0.0, now_seconds - event.start_time) * 1000.0,
             )
             if assessment is not None:
                 result.semantic_assessments.append(assessment)
+
+    def _append_alert(self, event: FallEvent, alert: AlertDecision, result: PipelineResult) -> None:
+        if self.alert_manager.config.deduplicate_episode_alerts and alert.should_alert:
+            parent = event.metadata.get("parent_event_id")
+            episode_id = str(parent) if parent else event.event_id
+            key = (event.source_id, event.session_id, event.track_id, episode_id)
+            previous = self._notified_episodes.get(key)
+            if previous is None:
+                if self.alert_manager.config.deduplicate_cross_track_identity_switch:
+                    duplicate = self._cross_track_duplicate(event)
+                    if duplicate is not None:
+                        previous_id, current_root_id = duplicate
+                        self._notified_episodes[key] = previous_id
+                        self._cross_track_endpoint_donors.setdefault(previous_id, set()).add(
+                            current_root_id
+                        )
+                        alert = alert.model_copy(deep=True)
+                        alert.should_alert = False
+                        alert.suppressed_duplicate_of_event_id = previous_id
+                        alert.reasons.append(
+                            "same person supported by overlapping track boxes at event onset; "
+                            "cross-track duplicate notification suppressed"
+                        )
+                        result.alerts.append(alert)
+                        return
+                self._notified_episodes[key] = event.event_id
+                self._notified_episode_roots[event.event_id] = episode_id
+            else:
+                if parent:
+                    try:
+                        parent_event = self.event_manager.get(str(parent))
+                    except KeyError:
+                        parent_event = None
+                    if parent_event is None or (
+                        parent_event.source_id,
+                        parent_event.session_id,
+                        parent_event.track_id,
+                    ) != (event.source_id, event.session_id, event.track_id):
+                        alert = alert.model_copy(deep=True)
+                        alert.reasons.append(
+                            "parent association unavailable or inconsistent; notification retained"
+                        )
+                        result.alerts.append(alert)
+                        return
+                    stable_confirmed = parent_event.metadata.get("fall_end_confirmed_at_frame")
+                    if type(stable_confirmed) is int and event.start_frame > stable_confirmed:
+                        alert = alert.model_copy(deep=True)
+                        alert.reasons.append(
+                            "new motion after estimated stability; possible separate event, "
+                            "notification retained"
+                        )
+                        result.alerts.append(alert)
+                        return
+                alert = alert.model_copy(deep=True)
+                alert.should_alert = False
+                alert.suppressed_duplicate_of_event_id = previous
+                alert.reasons.append(
+                    "duplicate positive within same tracked episode; notification suppressed"
+                )
+        result.alerts.append(alert)
+
+    def _cross_track_duplicate(self, event: FallEvent) -> tuple[str, str] | None:
+        parent = event.metadata.get("parent_event_id")
+        current_root_id = str(parent) if parent else event.event_id
+        try:
+            current = self.event_manager.get(current_root_id)
+        except KeyError:
+            return None
+        current_track = self.track_manager.get(
+            current.source_id, current.session_id, current.track_id
+        )
+        if current_track is None:
+            return None
+        for previous_id, previous_root_id in self._notified_episode_roots.items():
+            previous = self.event_manager.get(previous_root_id)
+            if (
+                (previous.source_id, previous.session_id) != (current.source_id, current.session_id)
+                or previous.track_id == current.track_id
+                or abs(previous.start_time - current.start_time) > 0.25
+            ):
+                continue
+            previous_track = self.track_manager.get(
+                previous.source_id, previous.session_id, previous.track_id
+            )
+            if previous_track is not None and identity_switch_at_onset(
+                previous_track, current_track, max(previous.start_time, current.start_time)
+            ):
+                return previous_id, current_root_id
+        return None
+
+    def _propagate_cross_track_endpoints(self) -> None:
+        for first_alert_id, donor_ids in self._cross_track_endpoint_donors.items():
+            root_id = self._notified_episode_roots[first_alert_id]
+            original = self.event_manager.get(root_id)
+            if original.metadata.get("fall_end_estimate_status") == "estimated":
+                continue
+            for donor_id in donor_ids:
+                donor = self.event_manager.get(donor_id)
+                if donor.metadata.get("fall_end_estimate_status") != "estimated":
+                    continue
+                for name in (
+                    "fall_end_estimate_status",
+                    "fall_end_frame_exclusive_estimate",
+                    "fall_end_estimate_timestamp_seconds",
+                    "fall_end_stable_start_frame",
+                    "fall_end_confirmed_at_frame",
+                    "fall_end_estimate_method",
+                ):
+                    if name in donor.metadata:
+                        original.metadata[name] = donor.metadata[name]
+                original.metadata.pop("fall_end_estimate_reason", None)
+                original.metadata["fall_end_borrowed_from_event_id"] = donor_id
+                break
 
     @staticmethod
     def _event_context(event: FallEvent) -> str:

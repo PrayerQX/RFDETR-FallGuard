@@ -247,6 +247,7 @@ class AlertDecision(StrictModel):
     semantic_assessment: SemanticAssessment | None = None
     temporal_state: MotionState
     delivered: bool = False
+    suppressed_duplicate_of_event_id: str | None = None
 
     @field_validator("decision_time_utc")
     @classmethod

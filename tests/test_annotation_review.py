@@ -239,6 +239,30 @@ def test_duplicate_predictions_count_as_false_positive(records):
     assert result["alert_delay_seconds"] is None
 
 
+def test_missing_predicted_endpoint_stays_in_scope_as_unmatched(records):
+    videos, events, _ = records
+    bundle = {
+        "processed_video_ids": [v["video_id"] for v in videos],
+        "predictions": [],
+        "incomplete_predictions": [
+            {
+                "event_id": "p-no-end",
+                "video_id": videos[0]["video_id"],
+                "person_local_id": "person-1",
+                "start_frame": 20,
+                "end_frame_exclusive": None,
+                "endpoint_status": "unavailable",
+            }
+        ],
+    }
+    result = MODULE.evaluate(videos, events, bundle, temporal_iou_min=0.3)
+    assert result["true_positive_events"] == 0
+    assert result["false_positive_events"] == 1
+    assert result["false_negative_events"] == 1
+    assert result["incomplete_prediction_count"] == 1
+    assert result["scored_video_count"] == 2
+
+
 def test_excluded_predictions_and_duration_are_excluded_together(records):
     videos, _events, _ = records
     extra = {

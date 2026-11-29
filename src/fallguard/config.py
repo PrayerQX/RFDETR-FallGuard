@@ -84,6 +84,12 @@ class EventConfig(ConfigSection):
     motion_recheck_enabled: bool = False
     motion_recheck_threshold: float = Field(default=0.1, gt=0.0)
     motion_recheck_cooldown_seconds: float = Field(default=2.0, gt=0.0)
+    fall_end_estimation_enabled: bool = False
+    fall_end_estimate_position: Literal["stable_start", "stable_midpoint"] = "stable_start"
+    fall_end_stable_seconds: float = Field(default=0.5, gt=0.0)
+    fall_end_max_center_span: float = Field(default=0.02, gt=0.0)
+    fall_end_min_downward_displacement: float = Field(default=0.03, gt=0.0)
+    fall_end_max_observation_gap_seconds: float = Field(default=0.2, gt=0.0)
 
 
 class SemanticConfig(ConfigSection):
@@ -109,6 +115,8 @@ class AlertConfig(ConfigSection):
     alert_on_semantic_uncertain: bool = False
     high_temporal_risk_can_alert: bool = False
     require_complete_views_for_alert: bool = False
+    deduplicate_episode_alerts: bool = False
+    deduplicate_cross_track_identity_switch: bool = False
 
 
 class PrivacyConfig(ConfigSection):

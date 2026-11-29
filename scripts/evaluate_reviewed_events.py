@@ -27,14 +27,21 @@ def evaluate(
     all_predictions = prediction_bundle.get("predictions")
     if not isinstance(all_predictions, list):
         raise ValueError("Prediction bundle must declare a predictions list (possibly empty)")
-    if any(p.get("video_id") not in processed for p in all_predictions):
+    all_incomplete = prediction_bundle.get("incomplete_predictions", [])
+    if not isinstance(all_incomplete, list):
+        raise ValueError("incomplete_predictions must be a list (possibly empty)")
+    if any(p.get("video_id") not in processed for p in [*all_predictions, *all_incomplete]):
         raise ValueError("Prediction refers to a video not declared processed")
     predictions = [r for r in all_predictions if r["video_id"] in by_video]
-    ids = [r.get("event_id") for r in predictions]
+    incomplete = [r for r in all_incomplete if r["video_id"] in by_video]
+    ids = [r.get("event_id") for r in [*predictions, *incomplete]]
     if any(not value for value in ids) or len(ids) != len(set(ids)):
         raise ValueError("Prediction event IDs must be nonempty and globally unique")
     people = sorted(
-        {(r["video_id"], r.get("person_local_id", "")) for r in [*events, *predictions]}
+        {
+            (r["video_id"], r.get("person_local_id", ""))
+            for r in [*events, *predictions, *incomplete]
+        }
     )
     if any(not person for _, person in people):
         raise ValueError(
@@ -71,16 +78,26 @@ def evaluate(
                 track_id=person_ids[(row["video_id"], row["person_local_id"])],
             )
         )
+    for row in incomplete:
+        start = row.get("start_frame")
+        if (
+            type(start) is not int
+            or not 0 <= start < by_video[row["video_id"]]["total_frames"]
+            or row.get("end_frame_exclusive") is not None
+        ):
+            raise ValueError(f"Invalid incomplete prediction: {row['event_id']}")
     # Matching in frame coordinates avoids treating average FPS as precise VFR timestamps.
     evaluator = EventEvaluator(EventMatchProtocol(temporal_iou_min, None, "and", "same_track"))
     matches = evaluator.match(truth_objects, prediction_objects)
-    tp, fp, fn = len(matches), len(predictions) - len(matches), len(events) - len(matches)
+    tp = len(matches)
+    fp = len(predictions) - tp + len(incomplete)
+    fn = len(events) - tp
     duration = sum(float(v["duration_seconds"]) for v in videos)
     if duration <= 0:
         raise ValueError("Scored duration must be positive")
     event_by_id = {r["ground_truth_event_id"]: r for r in events}
     truth_videos = {r["video_id"] for r in events}
-    predicted_videos = {r["video_id"] for r in predictions}
+    predicted_videos = {r["video_id"] for r in [*predictions, *incomplete]}
     negative_videos = set(by_video) - truth_videos
     video_fp = len(negative_videos & predicted_videos)
     return {
@@ -95,6 +112,11 @@ def evaluate(
         "true_positive_events": tp,
         "false_positive_events": fp,
         "false_negative_events": fn,
+        "incomplete_prediction_count": len(incomplete),
+        "incomplete_prediction_handling": (
+            "Retained in the fixed video scope and counted as an unmatched prediction; "
+            "ground truth remains eligible for another complete prediction match."
+        ),
         "precision": tp / (tp + fp) if tp + fp else None,
         "recall": tp / (tp + fn) if tp + fn else None,
         "f1": 2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else None,
@@ -120,7 +142,9 @@ def evaluate(
             }
             for m in matches
         ],
-        "ignored_prediction_count_outside_scored_videos": len(all_predictions) - len(predictions),
+        "ignored_prediction_count_outside_scored_videos": (
+            len(all_predictions) + len(all_incomplete) - len(predictions) - len(incomplete)
+        ),
     }
 
 

@@ -25,11 +25,16 @@ def main() -> int:
     parser.add_argument("--require-three-views", action="store_true")
     parser.add_argument("--five-views", action="store_true")
     parser.add_argument("--incomplete-context", action="store_true")
+    parser.add_argument("--endpoint-dedup", action="store_true")
+    parser.add_argument("--endpoint-midpoint", action="store_true")
+    parser.add_argument("--cross-track-dedup", action="store_true")
     args = parser.parse_args()
     if args.five_views and not args.require_three_views:
         raise ValueError("Five-view confirmation requires --require-three-views")
     if args.incomplete_context and not args.five_views:
         raise ValueError("Incomplete-view confirmation requires --five-views")
+    if (args.endpoint_midpoint or args.cross_track_dedup) and not args.endpoint_dedup:
+        raise ValueError("Endpoint midpoint and cross-track dedup require --endpoint-dedup")
     if args.output.exists() and any(args.output.iterdir()):
         raise ValueError("Choose an empty output directory")
     os.chdir(ROOT)
@@ -83,6 +88,11 @@ def main() -> int:
         config.runtime.device = "cuda"
         config.event.motion_recheck_enabled = True
         config.event.motion_recheck_threshold = 0.1
+        config.event.fall_end_estimation_enabled = args.endpoint_dedup
+        if args.endpoint_midpoint:
+            config.event.fall_end_estimate_position = "stable_midpoint"
+        config.alert.deduplicate_episode_alerts = args.endpoint_dedup
+        config.alert.deduplicate_cross_track_identity_switch = args.cross_track_dedup
         config.alert.require_complete_views_for_alert = args.require_three_views
         config.semantic.provider = "local_qwen"
         config.semantic.model = "Qwen3.5-4B"
