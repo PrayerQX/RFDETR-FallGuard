@@ -29,6 +29,16 @@ def main() -> int:
     parser.add_argument(
         "--output", type=Path, default=Path("artifacts/acceptance-20261028/real-ui-http")
     )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=Path("configs/runtime/1080ti-motion-context-experiment.yaml"),
+    )
+    parser.add_argument(
+        "--labels",
+        type=Path,
+        default=Path("artifacts/ai-assistance/20261017/development-snapshot/video_reviews.jsonl"),
+    )
     args = parser.parse_args()
     os.chdir(ROOT)
     os.environ["HF_HUB_OFFLINE"] = "1"
@@ -43,14 +53,14 @@ def main() -> int:
     if target.exists() and any(target.iterdir()):
         raise ValueError("Choose a fresh output location")
     target.mkdir(parents=True, exist_ok=True)
-    config = ROOT / "configs/runtime/1080ti-motion-context-experiment.yaml"
+    config = args.config.resolve()
     manifest_file = ROOT / "data/processed/gmdcsa24/manifest.json"
     record = next(
         r
         for r in json.loads(manifest_file.read_text(encoding="utf8"))["records"]
         if r["video_id"] == args.video_id and r["subject_id"] in (1, 2, 3)
     )
-    labels_file = ROOT / "artifacts/ai-assistance/20261017/development-snapshot/video_reviews.jsonl"
+    labels_file = args.labels.resolve()
     label = next(
         json.loads(s)
         for s in labels_file.read_text(encoding="utf8").splitlines()

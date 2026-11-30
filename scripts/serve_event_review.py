@@ -43,6 +43,27 @@ def prepare(page_path: Path, port: int) -> tuple[bytes, dict[str, Path]]:
         html = html.replace(uri, f"http://127.0.0.1:{port}{route}")
     if "file:///" in html:
         raise ValueError("Untranslated file URI remains")
+    # A video deep link can select a row outside the default formal scoring scope.
+    html = html.replace(
+        "</html>",
+        """<script>
+const requestedVideo = new URLSearchParams(location.search).get('video');
+if (requestedVideo && /^\\d+$/.test(requestedVideo)) {
+  const scope = document.querySelector('#scope');
+  const pick = document.querySelector('#pick');
+  if (scope && pick) {
+    scope.value = 'all';
+    scope.dispatchEvent(new Event('change'));
+    const option = [...pick.options].find(item =>
+      item.textContent.startsWith(`视频${requestedVideo} ·`));
+    if (option) {
+      pick.value = option.value;
+      pick.dispatchEvent(new Event('change'));
+    }
+  }
+}
+</script></html>""",
+    )
     return html.encode("utf-8"), assets
 
 
@@ -101,7 +122,11 @@ def make_handler(page: bytes, assets: dict[str, Path]) -> type[BaseHTTPRequestHa
                     chunk = stream.read(min(1024 * 1024, remaining))
                     if not chunk:
                         break
-                    self.wfile.write(chunk)
+                    try:
+                        self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                        # Browsers routinely cancel a range request while seeking video.
+                        return
                     remaining -= len(chunk)
 
     return ReviewHandler

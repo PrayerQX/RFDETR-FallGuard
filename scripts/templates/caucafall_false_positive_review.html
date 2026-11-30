@@ -1,0 +1,32 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CAUCAFall 首测误报人工复核</title><style>
+body{font:16px/1.5 system-ui,sans-serif;background:#f4f6f8;color:#17212b;max-width:1080px;margin:auto;padding:20px}
+h1{font-size:1.5rem} .notice{background:#fff1d1;padding:12px;border-left:4px solid #d38a00}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:16px 0}button,select,textarea,input{font:inherit}
+button,select{padding:7px 10px}video{display:block;max-width:100%;width:720px;background:#111;margin:16px 0}
+.card{background:white;border:1px solid #d4dce4;border-radius:8px;padding:18px;margin:14px 0}
+.frames{display:flex;gap:12px;flex-wrap:wrap}.frames figure{margin:0;width:180px}.frames img{width:100%;height:160px;object-fit:contain;background:#e7ecef}
+textarea{width:100%;min-height:110px;box-sizing:border-box}.small{color:#526170;font-size:.9rem}
+</style></head><body><h1>CAUCAFall 外部首测：15 段误报复核</h1>
+<p class="notice">请观看完整视频，只核对失败原因或数据类别疑点。本次首测的发布者标签、模型配置和 86.96% 视频级 F1 不因这次复核而修改。</p>
+<div class="toolbar"><button id="prev">上一段</button><select id="scope" hidden><option value="all">全部</option></select><select id="pick"></select><button id="next">下一段</button><button id="export">下载我的复核笔记</button></div>
+<main id="root"></main><script id="data" type="application/json">__DATA__</script><script>
+const rows=JSON.parse(document.querySelector('#data').textContent).rows;
+const pick=document.querySelector('#pick'),root=document.querySelector('#root');
+const key='caucafall-v4-fp-review-20261130';let notes=JSON.parse(localStorage.getItem(key)||'{}');
+for(const row of rows){const option=document.createElement('option');option.value=row.index;option.textContent=`视频${row.index} · ${row.subject} · ${row.activity} · ${row.filename}`;pick.append(option)}
+function el(tag,text){const x=document.createElement(tag);if(text!==undefined)x.textContent=text;return x}
+function save(row){const choice=document.querySelector('#choice').value,note=document.querySelector('#note').value;notes[row.file_id]={file_id:row.file_id,subject:row.subject,activity:row.activity,choice,note};localStorage.setItem(key,JSON.stringify(notes))}
+function show(){const row=rows[Number(pick.value)-1],entry=notes[row.file_id]||{};root.replaceChildren();
+ const card=el('section');card.className='card';card.append(el('h2',`${row.index}/15 · ${row.subject} · ${row.activity}`),el('p',`${row.filename}；系统告警 ${row.alert_count} 次`));
+ const video=el('video');video.controls=true;video.preload='metadata';video.src=row.video_url;card.append(video);
+ card.append(el('p',`首个告警：第 ${row.alerts[0].start_frame} 帧开始；系统语义结论 ${row.alerts[0].model_decision}`));
+ card.append(el('p',`模型理由（仅供核对）：${row.alerts[0].model_reason||'无'}`));
+ const frames=el('div');frames.className='frames';for(const view of row.members[0].views){const fig=el('figure'),img=el('img');img.src=view.url;img.alt=`${view.role} 第 ${view.frame} 帧`;fig.append(img,el('figcaption',img.alt));frames.append(fig)}card.append(frames);
+ card.append(el('h3','我的复核笔记'));const choice=el('select');choice.id='choice';for(const [value,label] of [['','请选择'],['confirmed_false_positive','确认是误报'],['label_question','发布者类别有疑问'],['uncertain','暂不能判断']]){const o=el('option',label);o.value=value;choice.append(o)}choice.value=entry.choice||'';choice.onchange=()=>save(row);card.append(choice);
+ const note=el('textarea');note.id='note';note.placeholder='写可观察到的动作依据；不要直接复制模型理由';note.value=entry.note||'';note.oninput=()=>save(row);card.append(note);
+ card.append(el('p','笔记保存在当前浏览器；点击上方按钮导出 JSON。'));root.append(card)}
+pick.onchange=show;document.querySelector('#prev').onclick=()=>{pick.selectedIndex=Math.max(0,pick.selectedIndex-1);show()};document.querySelector('#next').onclick=()=>{pick.selectedIndex=Math.min(rows.length-1,pick.selectedIndex+1);show()};
+document.querySelector('#export').onclick=()=>{const blob=new Blob([JSON.stringify({kind:'CAUCAFALL_FP_HUMAN_NOTES',notes:Object.values(notes)},null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='caucafall-fp-human-notes.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
+show();</script></body></html>

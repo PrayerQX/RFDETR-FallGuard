@@ -1,0 +1,53 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>S4 原视频复核（不展示预测）</title><style>
+body{font:16px system-ui,sans-serif;margin:auto;max-width:900px;padding:16px;color:#17232e;background:#f6f8fa}
+section{background:white;border:1px solid #d5dce3;border-radius:10px;padding:16px;margin:12px 0}
+label{display:block;margin:10px 0}input,select,textarea,button{font:inherit;padding:8px;margin:3px}
+textarea{width:95%;min-height:70px}video{width:100%;max-height:65vh;background:#111}
+button{cursor:pointer} .row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.event{border:1px solid #b8c8d4;padding:10px;margin:8px 0;border-radius:6px}
+.notice{background:#fff2cf;padding:10px;border-left:4px solid #b97c00}
+</style><h1>S4 原视频复核</h1>
+<p class="notice">S4 已被用于调参，此复核属于开发／诊断工作，不能作为未见独立测试。页面只包含 37 段原视频与源帧数，不展示 AI 草稿、模型预测或测试分数。请先完整看视频，再填写结论。保存仅在当前浏览器，完成后务必下载记录。</p>
+<section><div class="row"><label>审核者 <input id="reviewer" placeholder="姓名或代号"></label>
+<select id="scope" hidden><option value="all">全部</option></select>
+<button id="prev">上一段</button><select id="pick"></select><button id="next">下一段</button>
+<button id="save">保存当前段</button><button id="download">下载审核记录</button></div><p id="progress"></p></section>
+<section id="content"></section>
+<script id="data" type="application/json">PAYLOAD</script>
+<script>
+const bundle=JSON.parse(document.querySelector('#data').textContent),rows=bundle.rows;
+const key='blind-s4-review-v1-'+bundle.source_manifest_sha256;
+let notes={};try{notes=JSON.parse(localStorage.getItem(key)||'{}')}catch(e){}
+let index=0;const pick=document.querySelector('#pick'),content=document.querySelector('#content');
+const reviewer=document.querySelector('#reviewer');reviewer.value=localStorage.getItem(key+'-reviewer')||'';
+rows.forEach((r,i)=>{const o=document.createElement('option');o.value=i;o.textContent=`视频${r.video_number} · ${r.video_id}`;pick.append(o)});
+function eventEditor(e={}){const box=document.createElement('div');box.className='event';
+box.innerHTML=`<div class="row"><label>人物 <input class="person" value="person-1"></label><label>起点帧 <input class="start" type="number" min="0"></label><label>终点帧（不含） <input class="end" type="number" min="1"></label><button type="button" class="remove">删除此事件</button></div><div class="row"><label><input class="left" type="checkbox">左截断</label><label><input class="right" type="checkbox">右截断</label><label><input class="boundary" type="checkbox">边界未确定</label></div><label>事件备注 <textarea class="eventnote"></textarea></label>`;
+box.querySelector('.person').value=e.person_local_id||'person-1';box.querySelector('.start').value=e.start_frame??'';box.querySelector('.end').value=e.end_frame_exclusive??'';
+box.querySelector('.left').checked=!!e.left_censored;box.querySelector('.right').checked=!!e.right_censored;box.querySelector('.boundary').checked=!!e.boundary_uncertain;box.querySelector('.eventnote').value=e.note||'';
+box.querySelector('.remove').onclick=()=>box.remove();return box}
+function progress(){document.querySelector('#progress').textContent=`已保存 ${Object.keys(notes).length}/37 段；记录绑定源 manifest ${bundle.source_manifest_sha256.slice(0,12)}…`}
+function show(){const r=rows[index],n=notes[r.video_id]||{};pick.value=index;content.replaceChildren();
+const h=document.createElement('h2');h.textContent=`视频 ${r.video_number}/37 · ${r.video_id}`;content.append(h);
+const meta=document.createElement('p');meta.textContent=`原视频 ${r.total_frames} 帧，约 ${r.fps.toFixed(2)} FPS；只显示源元数据。`;content.append(meta);
+const v=document.createElement('video');v.controls=true;v.preload='metadata';v.src=r.video_url;content.append(v);
+const watched=document.createElement('label');watched.innerHTML='<input id="watched" type="checkbox"> 已完整观看本段';watched.querySelector('input').checked=!!n.watched_full_video;content.append(watched);
+const label=document.createElement('label');label.textContent='视频结论 ';const decision=document.createElement('select');decision.id='decision';
+[['','请选择'],['not_fall','未跌倒'],['fall','跌倒'],['uncertain','无法判断，待裁决']].forEach(([a,b])=>{const o=document.createElement('option');o.value=a;o.textContent=b;decision.append(o)});decision.value=n.video_decision||'';label.append(decision);content.append(label);
+const events=document.createElement('div');events.id='events';(n.events||[]).forEach(e=>events.append(eventEditor(e)));content.append(events);
+const add=document.createElement('button');add.textContent='添加跌倒事件';add.onclick=()=>events.append(eventEditor());content.append(add);
+const noteLabel=document.createElement('label');noteLabel.textContent='视频备注／不确定原因 ';const note=document.createElement('textarea');note.id='note';note.value=n.note||'';noteLabel.append(note);content.append(noteLabel);progress()}
+function save(){const r=rows[index],name=reviewer.value.trim(),decision=document.querySelector('#decision').value;
+if(!name||!document.querySelector('#watched').checked||!decision){alert('请填写审核者、完整观看并选择视频结论');return}
+const events=[...document.querySelectorAll('#events .event')].map(box=>({person_local_id:box.querySelector('.person').value.trim(),start_frame:box.querySelector('.start').value===''?null:Number(box.querySelector('.start').value),end_frame_exclusive:box.querySelector('.end').value===''?null:Number(box.querySelector('.end').value),left_censored:box.querySelector('.left').checked,right_censored:box.querySelector('.right').checked,boundary_uncertain:box.querySelector('.boundary').checked,note:box.querySelector('.eventnote').value.trim()}));
+if(decision==='fall'&&!events.length){alert('跌倒视频至少填写一条事件；确实无法判断时选“待裁决”');return}
+if(decision==='not_fall'&&events.length){alert('未跌倒视频请删除事件');return}
+for(const e of events){if(!e.person_local_id||(!e.boundary_uncertain&&(e.start_frame===null||e.end_frame_exclusive===null||e.start_frame<0||e.end_frame_exclusive<=e.start_frame||e.end_frame_exclusive>r.total_frames))){alert('事件人物或帧区间不完整；无法定帧时勾选“边界未确定”');return}}
+notes[r.video_id]={video_id:r.video_id,video_number:r.video_number,source_video_sha256:r.source_video_sha256,reviewer:name,watched_full_video:true,video_decision:decision,review_status:decision==='uncertain'||events.some(e=>e.boundary_uncertain)?'needs_adjudication':'reviewed',events,note:document.querySelector('#note').value.trim(),recorded_at:new Date().toISOString()};
+localStorage.setItem(key,JSON.stringify(notes));localStorage.setItem(key+'-reviewer',name);progress();index=Math.min(index+1,rows.length-1);show()}
+pick.onchange=()=>{index=Number(pick.value);show()};document.querySelector('#prev').onclick=()=>{index=Math.max(0,index-1);show()};document.querySelector('#next').onclick=()=>{index=Math.min(rows.length-1,index+1);show()};document.querySelector('#save').onclick=save;
+document.querySelector('#download').onclick=()=>{const out={kind:'BLIND_S4_REVIEW_NOTES_NOT_IMPORTED',status:Object.keys(notes).length===37?'all_videos_recorded':'partial',source_manifest_sha256:bundle.source_manifest_sha256,source_review_data_sha256:'DATA_SHA',missing_video_ids:rows.filter(r=>!notes[r.video_id]).map(r=>r.video_id),records:Object.values(notes)};
+const blob=new Blob([JSON.stringify(out,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='s4-blind-review-notes.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};show();
+</script></html>
