@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.gradio_app import resolve_real_config
+from app.gradio_app import available_provider_choices, resolve_real_config, settings_status
 from fallguard.exceptions import ConfigurationError
 
 
@@ -58,6 +58,47 @@ def test_ui_preserves_the_configured_cloud_image_gate(configured) -> None:
     configured.semantic.allow_cloud_images = False
     result = resolve_real_config(configured, "small", "", "openai")
     assert result.semantic.allow_cloud_images is False
+    assert available_provider_choices(configured, "zh") == [("不做语义复核", "none")]
+
+
+@pytest.mark.unit
+def test_settings_expose_only_configured_semantic_providers(configured) -> None:
+    configured.semantic.provider = "local_qwen"
+    choices = available_provider_choices(configured, "zh")
+    assert choices == [("本地 Qwen", "local_qwen"), ("不做语义复核", "none")]
+
+
+@pytest.mark.unit
+def test_settings_require_matching_checkpoint_before_running(configured) -> None:
+    message, ready = settings_status(
+        configured, "zh", "Real offline video", "nano", "none", "", False
+    )
+    assert not ready and "nano" in message and "small" in message
+    message, ready = settings_status(
+        configured, "en", "MOCK engineering demo", "nano", "none", "", False
+    )
+    assert ready and "Mock workflow" in message
+
+
+@pytest.mark.integration
+def test_language_control_exposes_both_languages_without_a_dropdown() -> None:
+    pytest.importorskip("gradio")
+    from app.gradio_app import build_app
+
+    app = build_app()
+    try:
+        controls = [
+            component
+            for component in app.blocks.values()
+            if getattr(component, "elem_id", None) == "language-picker"
+        ]
+        assert len(controls) == 1
+        control = controls[0]
+        assert type(control).__name__ == "Radio"
+        assert [value for _, value in control.choices] == ["zh", "en"]
+        assert control.value == "zh"
+    finally:
+        app.close()
 
 
 @pytest.mark.unit
@@ -154,6 +195,14 @@ def test_gallery_includes_verified_scene_context_in_order_and_blocks_other_paths
     }
     images, _ = present_result({"result_json": str(report), "events": [event]})
     assert [path for path, _ in images] == list(map(str, (first, middle, last)))
+    chinese_images, _ = present_result(
+        {"result_json": str(report), "events": [event]}, language="zh"
+    )
+    assert [path for path, _ in chinese_images] == [path for path, _ in images]
+    assert [
+        next(role for role in ("事前", "事中", "事后") if role in caption)
+        for _, caption in chinese_images
+    ] == ["事前", "事中", "事后"]
     event["metadata"]["five_view_after_path"] = str(tmp_path / "outside.jpg")
     (tmp_path / "outside.jpg").write_bytes(b"image")
     images, _ = present_result({"result_json": str(report), "events": [event]})
@@ -172,6 +221,22 @@ def test_source_video_info_records_local_path_and_content_hash(tmp_path) -> None
         "path": str(video.resolve()),
         "sha256": hashlib.sha256(b"video identity test").hexdigest(),
     }
+
+
+def test_ui_summary_does_not_present_candidates_as_confirmed_falls() -> None:
+    from app.gradio_app import summarize_output
+
+    result = {
+        "mode": "REAL",
+        "frames": 200,
+        "events": [{"event_id": "candidate-1"}],
+        "alerts": [{"should_alert": False}],
+    }
+    chinese = summarize_output(result, "zh")
+    english = summarize_output(result, "en")
+    assert "未产生跌倒告警" in chinese and "候选事件：1" in chinese  # noqa: RUF001
+    assert "No fall alert" in english and "Candidate events: 1" in english
+    assert "<script>" not in summarize_output({"error": "<script>"}, "en")
 
 
 @pytest.mark.integration
