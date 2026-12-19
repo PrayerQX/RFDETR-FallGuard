@@ -740,8 +740,11 @@ function reportFrom(row,links=[],keepVideo=false) {
 }
 async function mayReplace() {
   if(state.busy||state.matching||state.saving)return false;
-  if(!state.record||state.record.key)return true;
-  return confirmModal(t('离开当前报告？','Leave the current report?'),t('尚未保存这份报告。离开后当前会话的图像将不可用。','This report is not saved. Evidence images from this session will no longer be available.'),t('继续','Continue'));
+  if(!state.record||state.record.key||!state.job)return true;
+  const hasEvidence=state.results?.events.some(e=>e.frames.some(f=>f.images.length));
+  const note=hasEvidence?t('尚未保存这份报告。离开后当前任务的临时证据图将不可用。','This report is not saved. Temporary evidence images will no longer be available.'):
+    t('尚未保存这份报告。离开前可先导出 JSON。','This report is not saved. You can export a copy before leaving.');
+  return confirmModal(t('离开当前报告？','Leave the current report?'),note,t('继续','Continue'));
 }
 async function importFile(file) {
   if(!file||state.busy)return;
@@ -1081,7 +1084,7 @@ for(const type of ['dragenter','dragover','drop']){
   });
 }
 window.addEventListener('beforeunload',e=>{
-  if(state.busy||state.matching||(state.record&&!state.record.key&&!state.record.imported)){
+  if(state.busy||state.matching||(state.record&&!state.record.key&&state.job)){
     e.preventDefault();e.returnValue=true;
   }
 });
