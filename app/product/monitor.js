@@ -108,7 +108,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
   let config={areas:[],points:[],boxes:true,trails:true},incidents=[];
   let haveStorage=true, page='', selectedArea='all', focus='', sample=false, userMode=false;
   let recordsFilter='all',recordsSource='actual',recordsArea='all',recordsQuery='',recordPage=0;
-  let queueTab='alerts',schedule=0,sampleAvailable=false, deferredAlert=null, opening='',lastLayout='';
+  let queueTab='alerts',schedule=0,sampleAvailable=false,opening='',pinnedQueue=false;
   function storageProblem(){
     haveStorage=false;
     toast(t('浏览器保存失败，请导出备份以保留记录。','Could not save in this browser. Export a backup.'),true);
@@ -150,7 +150,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
   const waiting=()=>scopeIncidents().filter(unhandled);
   const selectedRows=()=>scoped().filter(st=>!focus||st.p.id===focus);
   function currentCandidates() {
-    return scoped().flatMap(st=>st.events.filter(ev=>!ev.alert).map(ev=>({st,ev})));
+    return scoped().flatMap(st=>st.events.map(ev=>({st,ev})));
   }
   const pendingCount=()=>currentCandidates().filter(x=>x.ev.phase==='pending'&&active(x.st.status)).length;
   const availableSamples=()=>getServer()?.samples===true;
@@ -195,7 +195,6 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
          <video muted playsinline disablepictureinpicture preload="none"></video>
          <svg class="tracking" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"></svg>
          <div class="feed-status"></div><div class="feed-overlay"></div>
-         <div class="feed-clock"></div>
        </div>
        <div class="feed-bottom"><div class="feed-stats"></div><div class="feed-actions"></div></div>
        <div class="feed-error" role="alert" hidden></div>`;
@@ -274,9 +273,8 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
       if(positive(s.dropped)>0)text+='   ·   '+t('跳过 '+s.dropped+' 个采样时隙',s.dropped+' skipped slots');
     }else if(active(status))text=t('等待处理结果','Waiting for results');
     else text=p.source==='camera'?t('待连接摄像头','Camera not connected'):st.file?st.file.name:t('未选择录像','No video selected');
+    if(positive(s.sourceTime)!==null)text=fmtTime(s.sourceTime)+(text?'  ·  '+text:'');
     if(label.textContent!==text){label.textContent=text;label.title=text;}
-    const clock=tile.querySelector('.feed-clock');
-    clock.textContent=positive(s.sourceTime)!==null?fmtTime(s.sourceTime):'';
   }
   function draw(st) {
     const svg=st.tile.querySelector('.tracking');
@@ -314,9 +312,20 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
 
   function statsHTML(){
     const list=scoped();
-    const running=list.filter(st=>st.status==='running').length;
+    const count=code=>list.filter(st=>st.status===code).length;
+    const running=count('running'),paused=count('paused'),lost=count('disconnected')+count('error');
     const pending=pendingCount(),alerts=waiting().length;
-    return `<div><i class="monitor-dot ${running?'on':''}"></i>${sample?t('回放中','Playing'):t('运行中','Running')}<b>${running}<span> / ${list.length}</span></b></div>
+    const modes=[
+      [running,sample?t('回放中','Playing'):t('运行中','Running'),'on'],
+      [paused,statusLabel('paused'),'paused'],
+      [lost,t('连接异常','Disconnected'),'lost']
+    ].filter(([n])=>n);
+    if(!modes.length){
+      const code=['starting','stopping','ended','stopped','idle'].find(code=>count(code));
+      modes.push([count(code),code?cardStatus(list.find(st=>st.status===code)):t('监测点','Sources'),'']);
+    }
+    const summary=modes.map(([n,label,tone],i)=>`<div><i class="monitor-dot ${tone}"></i>${label}<b>${n}${!i&&list.length?`<span> / ${list.length}</span>`:''}</b></div>`).join('');
+    return `${summary}
        <div>${t('研判中','Pending')}<b>${pending}</b></div>
        <div class="${alerts?'needs-review':''}">${t('待处置','Open alerts')}<b>${alerts}</b></div>`;
   }
@@ -333,15 +342,15 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
       const started=startable.some(st=>st.status!=='idle');
       extra+=btn('start-all',started?t('重新回放','Replay'):list.length>1?t('同步回放','Play both'):t('开始回放','Play sample'),started?'repeat':'play','btn compact primary');
     }
-    if(live.length)extra+=btn('stop-all',t('停止','Stop')+(list.length>1?t('所选区域',' selected'):''),'stop','btn compact');
+    if(live.length)extra+=btn('stop-all',list.length>1?(selectedArea==='all'?t('全部停止','Stop all'):t('停止本区','Stop area')):t('停止','Stop'),'stop','btn compact');
     return extra;
   }
   function wallHeader(){
     const hasDemo=sampleAvailable||anySample();
-    $('#wall-heading').innerHTML=`<div class="heading-main"><h1>${t('监测总览','Room monitoring')}</h1>
+    $('#wall-heading').innerHTML=`<div class="heading-main"><h1>${t('跌倒监测总览','Fall monitoring')}</h1>
        <div class="stats-line">${statsHTML()}</div></div>
      <div class="buttons">
-       ${btn('manage',t('区域管理','Manage areas'),'layers','btn')}
+       ${btn('manage',t('区域管理','Manage areas'),'layers','btn','aria-label="'+t('区域管理','Manage areas')+'" title="'+t('区域管理','Manage areas')+'"')}
        ${btn('add',t('接入监测点','Add source'),'plus','btn primary')}
      </div>`;
     const areas=sample?sampleRows().map(p=>({id:p.area,name:p.zone})):config.areas;
@@ -382,7 +391,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     grid.classList.toggle('empty',!list.length);
     for(const st of allNodes()){
       st.tile.hidden=!list.includes(st);
-      if(!st.tile.hidden)renderTile(st);
+      if(!st.tile.hidden){renderTile(st);feedWarnings(st);}
     }
     grid.querySelector('.no-feeds')?.remove();
     if(!list.length) {
@@ -409,6 +418,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
          </button>`;
       }
       const {st,ev}=item;
+      if(ev.alert){const row=incidents.find(x=>x.pointId===st.p.id&&x.sessionId===st.sessionId&&x.event.id===ev.id);if(row)return `<button class="queue-item" data-mon="inspect" data-key="${row.key}"><div><strong>${esc(rowArea(row))} · ${esc(rowPoint(row))}</strong>${eventTag(row.state)}</div><div><span>${t('轨迹 ','Track ')}${esc(ev.track||'—')} · ${fmtIndex(ev.startFrame)}</span><span>${fmtTime(ev.startTime)} ${I('right',14)}</span></div></button>`;}
       const phase=ev.phase==='pending'&&!active(st.status)?t('未完成','Incomplete'):qualityLabel(ev.phase);
       return `<button class="queue-item" data-mon="event" data-id="${st.p.id}" data-index="${st.events.indexOf(ev)}">
        <div><strong>${esc(areaName(st.p))} · ${esc(st.p.name)}</strong><span class="incident-status ${['pending','uncertain','error'].includes(ev.phase)?'acknowledged':'closed'}">${phase}</span></div>
@@ -428,7 +438,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
      </div>
      ${list?`<div class="queue-list">${list}</div>`:`<div class="empty-queue">${I(queueTab==='alerts'?'bell':'clock',27)}<h3>${emptyTitle}</h3><p>${emptyHint}</p></div>`}
      <div class="queue-foot">${sample?t('回放使用脱敏录像和存档研判，不运行模型。','Masked footage and archived decisions. No inference.'):
-       t('摄像头与录像均按采样帧研判。负载较高时可能跳帧。','Sources are sampled. High load may skip frames.')}</div>`;
+       t('按采样帧研判。延迟为采样至结果返回的时间，负载较高时会跳过采样时隙。','Only sampled frames are assessed. Lag is measured from capture to response. Some sampling slots may be skipped.')}</div>`;
   }
   function entryRow(row){
     const point=esc(rowPoint(row)),area=esc(rowArea(row)),time=fmtDate(row.at),second=stamp(row.at);
@@ -500,12 +510,23 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
       ${pages>1?`<div>${ctrl('prev-page',t('上一页','Previous'),'back',recordPage===0?'disabled':'')}${recordPage+1} / ${pages}${ctrl('next-page',t('下一页','Next'),'arrow',recordPage===pages-1?'disabled':'')}</div>`:''}</div>`;
     $('#incident-log [data-mon="save-log"]').disabled=!list.length;
   }
+  function feedWarnings(st){
+    const row=incidents.find(x=>x.pointId===st.p.id&&unhandled(x));
+    st.tile.dataset.hasAlert=String(!!row);
+    st.tile.classList.toggle('active-error',['error','disconnected'].includes(st.status));
+    const spot=st.tile.querySelector('.point-tools');
+    const old=spot.querySelector('.feed-warning');
+    if(old&&old.dataset.key===row?.key)return;
+    old?.remove();
+    if(row)spot.insertAdjacentHTML('afterbegin',`<button class="feed-warning" data-mon="inspect" data-key="${row.key}" title="${eventState(row.state)}" aria-label="${eventState(row.state)}">${I('bell',14)}${eventState(row.state)}</button>`);
+  }
   function updateFeeds() {
     if(schedule)return;
     schedule=setTimeout(()=>{
       schedule=0;headerTags();
       if(page==='ledger'){drawFiltered();return;}
       if(page!=='monitor')return;
+      selectedRows().forEach(feedWarnings);
       $('.stats-line').innerHTML=statsHTML();
       $('.stream-actions').innerHTML=controlsHTML();
       const markup=queueHTML();
@@ -557,12 +578,13 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
         continue;
       }
       st.seen.add(ev.id);
-      const row={key:uid(),source:st.p.source,pointId:st.p.id,areaId:st.p.area,pointName:st.p.name,
-        areaName:areaName(st.p),sessionId:st.sessionId,at:Date.now(),state:'open',actions:[],event:ev};
+      const row={key:uid(),at:Date.now(),areaId:st.p.area,pointId:st.p.id,source:st.p.source,
+        areaName:areaName(st.p),pointName:st.p.name,sessionId:st.sessionId,event:ev,state:'open',actions:[],restored:false};
       incidents.unshift(row);saveIncident(row);
       const label=(st.p.source==='sample'?t('样例告警','Sample alert'):t('发现告警','Alert'))+' · '+areaName(st.p)+' / '+st.p.name;
       announce(label);
       if(st.p.source!=='sample'||sample){
+        pinnedQueue=false;
         if(page==='monitor'&&inScope(st.p))queueTab='alerts';
         else toast(label,true);
       }
@@ -579,7 +601,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
       x.phase!==prevEvents[i].phase||x.alert!==prevEvents[i].alert||idText(x.possibleDuplicateOf)!==prevEvents[i].possibleDuplicateOf));
     if(updateEvents){
       st.events=data.events.map(readEvent);
-      if(changed)logIncidents(st);
+      if(changed){logIncidents(st);if(!pinnedQueue&&!waiting().length&&pendingCount())queueTab='candidates';}
     }
     for(const k of ['frameId','sourceTime','width','height','processed','fps','lagMs','dropped']){
       if(k in data)st.stats[k]=positive(data[k]);
@@ -613,6 +635,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
         }
       }
     }else if(!sampleAvailable)return;
+    st.agent=null;
     const token=++st.token;
     st.status='starting'; st.error='';st.events=[];st.seen.clear();
     st.runAt=Date.now();st.sessionId='';st.stats={};st.tracks=[];st.paths.clear();
@@ -667,7 +690,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
   }
   function switchMode(demo){
     if(demo&&!sampleAvailable&&!anySample())return;
-    sample=demo;userMode=true;selectedArea='all';focus='';queueTab='alerts';redraw();
+    sample=demo;userMode=true;selectedArea='all';focus='';queueTab='alerts';pinnedQueue=false;redraw();
   }
   function focusPoint(id) {
     const st=points.get(id);
@@ -871,7 +894,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     return `${e.possibleDuplicateOf?`<p class="duplicate-note">${I('alert')}<span><b>${t('可能重复，请核实','Possible duplicate. Verify.')}</b>
           ${t('同一监测点的另一候选','Another candidate from the same source')} <code>${esc(e.possibleDuplicateOf)}</code> ${t('与此记录存在重叠。两项均独立保留。','overlaps this record. Both are retained independently.')}</span></p>`:''}
       <dl class="event-numbers">${rows.map(([k,v])=>`<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
-      ${notes.length?`<p class="event-explain">${esc(notes.join(' · '))}</p>`:''}
+      ${notes.map(note=>`<p class="event-explain">${esc(note)}</p>`).join('')}
       <details class="event-reference"><summary>${t('原始研判与会话','Original decision and session')}${I('down',15)}</summary>
         ${e.modelReason?`<blockquote>${esc(e.modelReason)}</blockquote>`:''}
         <p>${t('候选','Candidate')} · ${esc(e.id)}</p>
@@ -957,7 +980,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
       case 'pause-all':case 'resume-all':selectedRows().forEach(x=>pauseOrResume(x,cmd==='resume-all'));break;
       case 'replace':pickFile(st);break;
       case 'alerts':case 'candidates':
-        queueTab=cmd;$('#activity').innerHTML=queueHTML();$('#activity').removeAttribute('data-cache');break;
+        queueTab=cmd;pinnedQueue=true;$('#activity').innerHTML=queueHTML();$('#activity').removeAttribute('data-cache');break;
       case 'records':selectRows();break;
       case 'event':inspectCandidate(st,Number(index));break;
       case 'inspect':inspect(key);break;
@@ -984,7 +1007,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
       case 'edit-zone':sourceFields();break;
       case 'mon-file':useFile(points.get(opening),el.files?.[0]);break;
       case 'mon-restore':restoreBackup(el.files?.[0]);break;
-      case 'area-filter':selectedArea=el.value;focus='';drawGrid();updateFeeds();break;
+      case 'area-filter':selectedArea=el.value;focus='';pinnedQueue=false;queueTab=waiting().length?'alerts':currentCandidates().length?'candidates':'alerts';redraw();break;
       case 'src-select':recordsSource=el.value;recordsArea='all';recordPage=0;drawLedger();break;
       case 'zone-select':recordsArea=el.value;recordPage=0;drawFiltered();break;
       case 'state-select':recordsFilter=el.value;recordPage=0;drawFiltered();break;
