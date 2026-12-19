@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from itertools import combinations
 from pathlib import Path
 from typing import Any
 
@@ -19,8 +20,16 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 
 from app.workbench_worker import local_config
+from fallguard.detection.base import Detector
 from fallguard.pipeline import FallGuardPipeline, PipelineResult
-from fallguard.schemas import AlertDecision, FallEvent, FrameMetadata
+from fallguard.schemas import (
+    AlertDecision,
+    Detection,
+    FallEvent,
+    FrameMetadata,
+    SemanticAssessment,
+    SemanticReviewRequest,
+)
 from fallguard.semantic.router import SemanticReviewRouter
 
 ROOT = Path("artifacts/workbench-samples")
@@ -87,6 +96,68 @@ def describe(event: FallEvent, alert: AlertDecision | None) -> Json:
     return value
 
 
+class GuardedDetector:
+    """Serialize access to the detector without waiting on another room's text generation."""
+
+    component_kind = "real"
+
+    def __init__(self, model: Detector) -> None:
+        self.model = model
+        self.lock = threading.Lock()
+
+    def load(self) -> None:
+        with self.lock:
+            self.model.load()
+
+    def predict_frame(self, image: Any, metadata: FrameMetadata) -> list[Detection]:
+        with self.lock:
+            return self.model.predict_frame(image, metadata)
+
+    def close(self) -> None:
+        with self.lock:
+            self.model.close()
+
+
+class GuardedRouter(SemanticReviewRouter):
+    def __init__(self, router: SemanticReviewRouter) -> None:
+        super().__init__(router.config, router.providers)
+        self.lock = threading.Lock()
+
+    def review(self, request: SemanticReviewRequest) -> SemanticAssessment:
+        with self.lock:
+            return super().review(request)
+
+
+def shared_area(a: list[float], b: list[float]) -> float:
+    w = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    h = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    area = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - w * h
+    return w * h / area if area > 0 else 0.0
+
+
+def flag_overlaps(
+    records: list[Json], overlaps: dict[tuple[int, int], list[tuple[int, float]]]
+) -> None:
+    """Flag for human review only. Never alter either event's original decision."""
+    positive = sorted((r for r in records if r["alert"]), key=lambda r: r["decidedAt"])
+    for earlier, later in combinations(positive, 2):
+        a, b = sorted([earlier["track"], later["track"]])
+        if a == b or "possibleDuplicateOf" in later:
+            continue
+        for frame, overlap in reversed(overlaps.get((a, b), [])):
+            if frame < max(earlier["startFrame"], later["startFrame"]):
+                break
+            if all(r["endFrame"] is None or frame <= r["endFrame"] for r in (earlier, later)):
+                later.update(
+                    {
+                        "possibleDuplicateOf": earlier["id"],
+                        "overlapFrame": frame,
+                        "overlapIou": overlap,
+                    }
+                )
+                break
+
+
 @dataclass
 class Channel:
     pipeline: FallGuardPipeline
@@ -101,6 +172,9 @@ class Channel:
     height: int = 0
     processed: int = 0
     alerts: dict[str, AlertDecision] = field(default_factory=dict)
+    serial: threading.Lock = field(default_factory=threading.Lock)
+    overlaps: dict[tuple[int, int], list[tuple[int, float]]] = field(default_factory=dict)
+    hints: dict[str, Json] = field(default_factory=dict)
 
     def collect(self, result: PipelineResult, final: bool = False) -> Json:
         for a in result.alerts:
@@ -114,6 +188,27 @@ class Channel:
                     a.event_id == e.event_id for a in result.alerts
                 ):
                     window[e.event_id] = e
+        for left, right in combinations(result.tracked_detections, 2):
+            score = shared_area(list(left.bbox_xyxy), list(right.bbox_xyxy))
+            if score >= 0.95 and left.track_id != right.track_id:
+                a, b = sorted([left.track_id, right.track_id])
+                rows = self.overlaps.setdefault((a, b), [])
+                rows.append((self.frame, score))
+                del rows[:-360]
+        if self.frame % 120 == 0:
+            self.overlaps = {
+                key: history
+                for key, history in self.overlaps.items()
+                if history[-1][0] >= self.frame - 1200
+            }
+        events = [describe(e, self.alerts.get(e.event_id)) for e in window.values()]
+        flag_overlaps(events, self.overlaps)
+        for event in events:
+            if "possibleDuplicateOf" in event:
+                self.hints[event["id"]] = {
+                    k: event[k] for k in ("possibleDuplicateOf", "overlapIou", "overlapFrame")
+                }
+            event.update(self.hints.get(event["id"], {}))
         return {
             "sessionId": self.session,
             "source": self.source,
@@ -132,7 +227,7 @@ class Channel:
                 }
                 for t in result.tracked_detections
             ],
-            "events": [describe(e, self.alerts.get(e.event_id)) for e in window.values()],
+            "events": events,
         }
 
     def accept(self, number: int, at: float, jpeg: bytes) -> Json:
@@ -190,7 +285,7 @@ class Channel:
 
 
 class LiveHub:
-    """One fair submission at a time per browser stream. Serialize access to the shared GPU."""
+    """A separate lock for each stream and each shared model."""
 
     def __init__(self, workspace: Any) -> None:
         self.workspace = workspace
@@ -226,7 +321,8 @@ class LiveHub:
 
         from fallguard.factory import build_pipeline
 
-        torch.set_num_threads(3)
+        if self.detector is None:
+            torch.set_num_threads(3)
         uid = uuid.uuid4().hex
         config = local_config("small")
         config.runtime.source_id = uid
@@ -243,8 +339,10 @@ class LiveHub:
                 if pipe.detector is None:
                     raise RuntimeError("Detector unavailable")
                 pipe.detector.load()
-                self.detector = pipe.detector
-                self.router = pipe.semantic_router
+                self.detector = GuardedDetector(pipe.detector)
+                self.router = GuardedRouter(pipe.semantic_router)
+                pipe.detector = self.detector
+                pipe.semantic_router = self.router
             else:
                 if self.router is None:
                     raise RuntimeError("Missing shared local model")
@@ -269,21 +367,29 @@ class LiveHub:
     def frame(self, uid: str, frame: int, at: float, jpeg: bytes) -> Json:
         with self.io:
             channel = self._get(uid)
+        with channel.serial:
+            with self.io:
+                self._get(uid)
             try:
                 return channel.accept(frame, at, jpeg)
             except HTTPException:
                 raise
             except Exception as exc:
-                self._drop(uid)
+                with self.io:
+                    self._drop(uid)
                 raise HTTPException(500, "Frame analysis failed. Reconnect this point.") from exc
 
     def finish(self, uid: str) -> Json:
         with self.io:
             channel = self._get(uid)
+        with channel.serial:
+            with self.io:
+                self._get(uid)
             try:
                 return channel.collect(channel.pipeline.finish(), final=True)
             finally:
-                self._drop(uid)
+                with self.io:
+                    self._drop(uid)
 
     def _unload(self) -> None:
         if self.detector is not None:
@@ -317,8 +423,13 @@ class LiveHub:
     def expire(self, shutdown: bool = False) -> None:
         with self.io:
             for uid, c in list(self.channels.items()):
-                if shutdown or time.monotonic() - c.last_seen > LEASE:
-                    self._drop(uid)
+                if (shutdown or time.monotonic() - c.last_seen > LEASE) and c.serial.acquire(
+                    blocking=False
+                ):
+                    try:
+                        self._drop(uid)
+                    finally:
+                        c.serial.release()
 
 
 def install_routes(app: FastAPI, hub: LiveHub, ready: Any) -> None:
