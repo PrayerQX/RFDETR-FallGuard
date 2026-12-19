@@ -225,3 +225,15 @@ def test_review_failure_is_reported() -> None:
     with pytest.raises(RuntimeError):
         review.snapshot()
     assert not review.thread.is_alive()
+
+
+def test_corrupt_review_frame_never_reaches_pipeline() -> None:
+    pytest.importorskip("cv2")
+
+    def unexpected(*args: Any) -> None:
+        pytest.fail("Undecodable images must be rejected before review")
+
+    channel = SimpleNamespace(pipeline=SimpleNamespace(process_tracked=unexpected))
+    bad = live.Observation(SimpleNamespace(frame_id=0), b"corrupt frame", [])
+    with pytest.raises(ValueError, match="Undecodable camera review frame"):
+        live.Channel._consume(channel, bad)

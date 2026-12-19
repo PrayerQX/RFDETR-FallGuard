@@ -299,6 +299,8 @@ class Channel:
             np.frombuffer(job.jpeg, dtype=np.uint8),
             cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION,
         )
+        if bgr is None or not bgr.size:
+            raise ValueError("Undecodable camera review frame")
         result = self.pipeline.process_tracked(bgr, job.metadata, job.tracks)
         return self.reviewed_events(result, job.metadata.frame_id)
 
