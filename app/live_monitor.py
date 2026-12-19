@@ -177,8 +177,8 @@ class Channel:
     hints: dict[str, Json] = field(default_factory=dict)
 
     def collect(self, result: PipelineResult, final: bool = False) -> Json:
-        for a in result.alerts:
-            self.alerts[a.event_id] = a
+        for decision in result.alerts:
+            self.alerts[decision.event_id] = decision
         # A complete per-source history belongs to this session only. Keep response size bounded.
         records = self.pipeline.all_events()
         window = {e.event_id: e for e in records[-64:]}
