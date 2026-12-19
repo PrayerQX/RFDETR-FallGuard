@@ -178,3 +178,24 @@ def test_stream_guards(web: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         pending = ws.reserve("mock", "small")
         assert client.post("/api/streams?source=file").status_code == 409
         ws.discard(pending.uid)
+
+
+def test_context_frame_references(web: Any) -> None:
+    live = importlib.import_module("app.live_monitor")
+    verified = {
+        "five_view_status": "verified",
+        "five_view_before_path": "/path/ev/five-context-before-0.jpg",
+        "five_view_after_path": "folder\\ev\\five-context-after-178.jpg",
+    }
+    assert live.context_frames(verified) == [0, 178]
+    assert live.context_frames({}) == []
+    for key, value in (
+        ("five_view_status", "pending"),
+        ("five_view_status", "fallback_provider_error"),
+        ("five_view_after_path", "bad-178.jpg"),
+        ("five_view_after_path", ""),
+        ("five_view_after_path", "five-context-before-178.jpg"),
+        ("five_view_after_path", "five-context-after-0.jpg"),
+        ("five_view_before_path", "five-context-before-179.jpg"),
+    ):
+        assert live.context_frames({**verified, key: value}) == []

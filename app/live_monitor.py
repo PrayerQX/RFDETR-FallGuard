@@ -7,6 +7,7 @@ import contextlib
 import gc
 import math
 import os
+import re
 import tempfile
 import threading
 import time
@@ -47,6 +48,20 @@ def sample_ready() -> bool:
     )
 
 
+def context_frames(meta: Json) -> list[int]:
+    """Expose verified scene frame numbers, never paths or image bytes."""
+    if meta.get("five_view_status") != "verified":
+        return []
+    result = []
+    for side in ("before", "after"):
+        name = str(meta.get(f"five_view_{side}_path") or "")
+        match = re.search(rf"(?:^|[/\\])five-context-{side}-(\d{{1,12}})\.jpe?g$", name)
+        if match is None:
+            return []
+        result.append(int(match[1]))
+    return result if result[0] < result[1] else []
+
+
 def describe(event: FallEvent, alert: AlertDecision | None) -> Json:
     value: Json = {
         "id": event.event_id,
@@ -64,6 +79,7 @@ def describe(event: FallEvent, alert: AlertDecision | None) -> Json:
         "semantic": None,
         "decidedAt": None,
         "confidence": None,
+        "contextFrames": context_frames(event.metadata),
         "keyframes": [
             {"role": f.role.value, "frame": f.frame_id, "time": f.timestamp_seconds}
             for f in event.keyframes

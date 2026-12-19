@@ -50,7 +50,34 @@ function replayEvents(records,current,done){
       decidedAt:null,delivered:false,parentId:e.parentId||null};
   });
 }
-export function createMonitor({video,onUpdate,onError}){
+// Keep a rolling, per-session buffer of the exact JPEGs submitted by this tab.
+export function createMonitor({video,onUpdate,onError,onFrames}){
+  const recent=new Map(),packed=new Set();
+  let size=0;
+  function remember(frame,jpeg,at){
+    recent.set(frame,{jpeg,at});size+=jpeg.size;
+    while(recent.size>180||size>16*1024*1024){
+      const first=recent.keys().next().value;
+      size-=recent.get(first).jpeg.size;recent.delete(first);
+    }
+  }
+  function gather(events){
+    if(!onFrames||source==='sample')return;
+    for(const ev of events){
+      if(!uid||!ev.id||ev.phase==='pending'||packed.has(ev.id))continue;
+      const photos=[];
+      function ref(frame,role){
+        const item=recent.get(frame);
+        if(item)photos.push({frame,role,...item});
+      }
+      if(ev.contextFrames?.length===2)ref(ev.contextFrames[0],'scene_before');
+      for(const x of ev.keyframes||[])ref(x.frame,x.role);
+      if(ev.contextFrames?.length===2)ref(ev.contextFrames[1],'scene_after');
+      if(photos.length)onFrames(uid,ev.id,photos);
+      packed.add(ev.id);
+      if(packed.size>512)packed.delete(packed.values().next().value);
+    }
+  }
   let source=null,uid='',media=null,blobURL='',active=false,paused=false,closing=false,ended=false;
   let sample=null,timer=null,loop=null,begin=null,ending=null,last=0,startTime=0,pauseStart=0,waited=0;
   let sampleFrame=-1,processed=0,skipped=0,lastSent=-1,sequence=0,received=0;
@@ -66,6 +93,7 @@ export function createMonitor({video,onUpdate,onError}){
     })
   }
   function keepEvents(rows){
+    gather(rows);
     for(const e of rows)seen.set(e.id,e);
     if(seen.size>256)for(const [key,e] of seen){
       if(seen.size<=256)break;
@@ -75,6 +103,7 @@ export function createMonitor({video,onUpdate,onError}){
   }
   function release(){
     clearInterval(timer);timer=null;active=false;
+    recent.clear();packed.clear();size=0;
     video.pause();if(media){media.getTracks().forEach(x=>x.stop());media=null}
     if(blobURL){URL.revokeObjectURL(blobURL);blobURL=''}
     window.removeEventListener('pagehide',abandon);
@@ -130,6 +159,7 @@ export function createMonitor({video,onUpdate,onError}){
       context.drawImage(video,0,0,canvas.width,canvas.height);
       const jpeg=await new Promise(ok=>canvas.toBlob(ok,'image/jpeg',.90));
       if(!jpeg)throw new Error(message('video'));
+      remember(sequence,jpeg,at);
       // A recorded file can wait for processing. A live camera instead supplies its latest frame.
       let held=false;
       const hold=setTimeout(()=>{

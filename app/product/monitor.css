@@ -404,3 +404,16 @@ p.event-explain,.event-reference p,.actions-list p{font-size:13px}
   .wall-options .stream-actions .btn svg{display:none}
   .wall-options:has(.stream-actions .btn:nth-child(2)) .text-btn{font-size:0;gap:0}
 }
+
+
+.monitor-photos {border-block:1px solid var(--line,#dce3e4);padding:10px 0;margin:10px 0}
+.monitor-photos summary {display:flex;align-items:center;gap:8px;justify-content:space-between;cursor:pointer;font-weight:600;color:#07665f;font-size:14px}
+.monitor-photos summary::-webkit-details-marker {display:none}
+.monitor-photos[open] summary svg {transform:rotate(180deg)}
+.monitor-photos figure {margin:6px 0;text-align:center}
+.monitor-photos figure img {display:block;width:100%;max-height:40vh;object-fit:contain;background:#121d20;border-radius:4px}
+.monitor-photos figcaption {padding:5px 0;color:#405861;font-size:13px;font-variant-numeric:tabular-nums}
+.photo-keys {display:flex;gap:6px;flex-wrap:wrap;margin:12px 0 8px}
+.photo-keys button {display:inline-flex;border-radius:4px;font-size:13px;min-height:34px;align-items:center;padding:4px 9px;border:1px solid #d2dadb;background:#fff;color:#1b3943;cursor:pointer}
+.photo-keys button[aria-pressed=true] {background:#0d6c64;color:white;border-color:#0d6c64}
+.photo-keys button:focus-visible,.monitor-photos summary:focus-visible {outline:2px solid #177a71;outline-offset:2px}

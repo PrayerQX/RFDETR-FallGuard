@@ -29,6 +29,10 @@ function validateConfig(c) {
   return {areas,points,boxes:c.boxes!==false,trails:c.trails!==false};
 }
 function readEvent(ev) {
+  // The HTTP stream returns a list; archive replays and local backups use named roles.
+  const core=Array.isArray(ev.keyframes)?Object.fromEntries(ev.keyframes
+    .filter(x=>object(x)&&['before','during','after'].includes(x.role))
+    .map(x=>[x.role,x.frame])):ev.keyframes;
   return {
     id:idText(ev.id),track:idText(ev.track),phase:clean(ev.phase,32),
     startTime:positive(ev.startTime),endTime:positive(ev.endTime),
@@ -37,7 +41,8 @@ function readEvent(ev) {
     reason:clean(ev.reason,3000),semantic:clean(ev.semantic,80),delivered:ev.delivered===true,
     parentId:idText(ev.parentId),duplicateOf:idText(ev.duplicateOf),possibleDuplicateOf:idText(ev.possibleDuplicateOf),alert:ev.alert===true,
     eventId:idText(ev.eventId),modelReason:clean(ev.modelReason,3500),
-    keyframes:object(ev.keyframes)?{before:positive(ev.keyframes.before),during:positive(ev.keyframes.during),after:positive(ev.keyframes.after)}:null,
+    keyframes:object(core)&&Object.keys(core).length?{before:positive(core.before),during:positive(core.during),after:positive(core.after)}:null,
+    overlapFrame:positive(ev.overlapFrame),overlapIou:positive(ev.overlapIou),
     contextFrames:Array.isArray(ev.contextFrames)?ev.contextFrames.filter(n=>positive(n)!==null).slice(0,2):[]
   };
 }
@@ -573,7 +578,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
       if(st.seen.has(ev.id)){
         const existing=incidents.find(x=>x.pointId===st.p.id&&x.sessionId===st.sessionId&&x.event.id===ev.id);
         if(existing&&ev.possibleDuplicateOf&&!existing.event.possibleDuplicateOf){
-          existing.event.possibleDuplicateOf=ev.possibleDuplicateOf;saveIncident(existing);
+          existing.event=ev;saveIncident(existing);
         }
         continue;
       }
@@ -649,7 +654,9 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
       const {createMonitor}=await import('./stream.js');
       if(token!==st.token||st.status!=='starting')return;
       st.agent=createMonitor({
-        video:st.video,onUpdate:data=>{if(token===st.token)dataUpdate(st,data);},onError:fail
+        video:st.video,onFrames:(session,event,photos)=>{
+          if(token===st.token)rememberPhotos(session,event,photos);
+        },onUpdate:data=>{if(token===st.token)dataUpdate(st,data);},onError:fail
       });
       await st.agent.start({source:p.source,file:st.file,deviceId:st.device,sampleId:p.sampleId,pointId:p.id});
     }catch(e){if(st.status!=='disconnected')fail(e.message);}
@@ -876,7 +883,58 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     config.points=config.points.filter(p=>p.id!==id);saveConfig();redraw();manage();
   }
 
-  function evidence(e,origin,sessionId) {
+  // Frame previews remain in this document's memory. Nothing from this map is serialized.
+  const shots=new Map();
+  let bytes=0;
+  function prunePhotos(){
+    for(const [k,v] of shots){
+      if(v.until>Date.now()&&shots.size<=32&&bytes<=24*1024*1024)break;
+      bytes-=v.bytes;shots.delete(k);
+    }
+  }
+  function rememberPhotos(session,event,photos){
+    const key=session+'/'+event;if(shots.has(key))return;
+    const count=photos.reduce((n,x)=>n+x.jpeg.size,0);
+    shots.set(key,{photos,bytes:count,until:Date.now()+15*60*1000});bytes+=count;
+    prunePhotos();
+  }
+  setInterval(prunePhotos,30000);
+  window.addEventListener('pagehide',()=>{shots.clear();bytes=0;releasePhoto();});
+  let currentURL='';
+  function releasePhoto(){
+    if(currentURL)URL.revokeObjectURL(currentURL);
+    currentURL='';
+  }
+  function mountPhotos(event,session){
+    const holder=$('dialog[open] .monitor-photos');if(!holder)return;
+    const labels={scene_before:t('前场景','Context before'),before:t('前帧','Before'),during:t('中帧','During'),
+      after:t('后帧','After'),scene_after:t('后场景','Context after')};
+    const panel=holder.querySelector('figure'),keys=holder.querySelector('.photo-keys');
+    function show(i){
+      releasePhoto();prunePhotos();
+      const item=shots.get(session+'/'+event.id)?.photos[i];
+      if(!item){keys.replaceChildren();panel.textContent=t('画面缓存已过期。','Frame previews have expired.');return;}
+      const title=(labels[item.role]||'')+' · '+fmtIndex(item.frame)+' · '+fmtTime(item.at);
+      currentURL=URL.createObjectURL(item.jpeg);
+      const im=document.createElement('img'),caption=document.createElement('figcaption');
+      im.src=currentURL;im.alt=title;caption.textContent=title;
+      panel.replaceChildren(im,caption);
+      [...keys.children].forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)));
+    }
+    holder.addEventListener('toggle',()=>{
+      releasePhoto();panel.replaceChildren();keys.replaceChildren();
+      if(!holder.open||!holder.isConnected)return;
+      prunePhotos();
+      const group=shots.get(session+'/'+event.id)?.photos||[];
+      group.forEach((x,i)=>{
+        const button=document.createElement('button');button.type='button';
+        button.textContent=(labels[x.role]||'')+' '+x.frame;
+        button.addEventListener('click',()=>show(i));keys.appendChild(button);
+      });
+      show(Math.max(0,group.findIndex(x=>x.role==='during')));
+    });
+  }
+  function evidence(e,origin,sessionId,imported=false) {
     const rows=[
       [t('轨迹','Track'),e.track||'—'],[t('语义判断','Semantic review'),qualityLabel(e.semantic||e.phase)],
       [t('开始时间','Start time'),fmtTime(e.startTime)],[t('结束时间','End time'),fmtTime(e.endTime)],
@@ -889,14 +947,25 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     if(e.parentId)notes.push(t('重检来源','Recheck of')+' '+e.parentId);
     if(e.duplicateOf)notes.push(t('与候选 '+e.duplicateOf+' 重复，系统已抑制告警。','Suppressed as a duplicate of '+e.duplicateOf+'.'));
     if(e.readyFrame!==null&&origin==='sample')notes.push(t('回放至第 '+e.readyFrame+' 帧时，判定所需的画面已齐备。','All frames used by this archived decision are available by frame '+e.readyFrame+'.'));
-    if(e.reason)notes.push(e.reason);
+    if(origin==='sample'&&e.reason)notes.push(e.reason);
+    if(origin!=='sample'&&e.phase==='error')notes.push(t('语义复核未完成，请人工核实。','Semantic review incomplete. Manual review is required.'));
+    if(origin!=='sample'&&e.alert)notes.push(t('语义研判为跌倒。请结合画面和现场情况核实。','Fall detected. Verify the frames and check the scene.'));
+    if(origin!=='sample'&&e.possibleDuplicateOf&&e.overlapFrame!==null&&e.overlapIou!==null){
+      notes.push(t('两条轨迹在第 '+e.overlapFrame+' 帧的人体框交并比为 '+e.overlapIou.toFixed(3)+'。','Box IoU at frame '+e.overlapFrame+': '+e.overlapIou.toFixed(3)+'.'));
+    }
+    const original=origin==='sample'?e.modelReason:e.reason;
+    prunePhotos();
+    const photos=origin==='sample'||!e.keyframes?'':(!imported&&shots.has(sessionId+'/'+e.id)
+      ?'<details class="monitor-photos"><summary>'+t('查看送检画面','View submitted frames')+I('down',15)+'</summary><div class="photo-keys"></div><figure></figure><p class="micro">'+t('显示本页缓存的送检全帧。计时及帧号按本次会话记录，导出时不含画面。','Submitted full frames from this tab. Frame numbers and times are session-relative. Images are excluded from exports.')+'</p></details>'
+      :'<p class="micro">'+t('本页没有该次送检的临时画面，记录保留帧号。','Temporary images for this session are unavailable. Frame references are retained.')+'</p>');
     if(e.phase==='pending')notes.push(t('研判尚未完成。','Review pending.'));
     return `${e.possibleDuplicateOf?`<p class="duplicate-note">${I('alert')}<span><b>${t('可能重复，请核实','Possible duplicate. Verify.')}</b>
           ${t('同一监测点的另一候选','Another candidate from the same source')} <code>${esc(e.possibleDuplicateOf)}</code> ${t('与此记录存在重叠。两项均独立保留。','overlaps this record. Both are retained independently.')}</span></p>`:''}
       <dl class="event-numbers">${rows.map(([k,v])=>`<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
+      ${photos}
       ${notes.map(note=>`<p class="event-explain">${esc(note)}</p>`).join('')}
       <details class="event-reference"><summary>${t('原始研判与会话','Original decision and session')}${I('down',15)}</summary>
-        ${e.modelReason?`<blockquote>${esc(e.modelReason)}</blockquote>`:''}
+        ${original?`<blockquote>${esc(original)}</blockquote>`:''}
         <p>${t('候选','Candidate')} · ${esc(e.id)}</p>
         ${e.eventId?`<p>${t('事件','Event')} · ${esc(e.eventId)}</p>`:''}
         <p>${t('会话','Session')} · ${esc(sessionId||'—')}</p>
@@ -909,7 +978,8 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     openModal(t('候选研判','Candidate review'),`<div class="event-source"><h3>${esc(title)}</h3>${sourceTag(st.p.source)}</div>
        ${evidence(e,st.p.source,st.sessionId)}
        ${e.phase==='pending'&&!active(st.status)?`<p class="event-explain">${t('会话结束前未取得最终判定。','No final decision before the session ended.')}</p>`:''}
-       <div class="buttons end">${btn('view-point',t('查看监测点','View source'),'focus','btn','data-id="'+st.p.id+'"')}</div>`,'monitor-dialog');
+       <div class="buttons end">${btn('view-point',t('查看监测点','View source'),'focus','btn','data-id="'+st.p.id+'"')}</div>`,'monitor-dialog',releasePhoto);
+    mountPhotos(e,st.sessionId);
   }
   function inspect(key) {
     const row=incidents.find(x=>x.key===key);if(!row)return;
@@ -924,7 +994,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
      <div class="event-source subtitle">${sourceTag(row.source)}<span>${t('记录时间','Logged')} · ${esc(fmtDate(row.at))}</span>
        ${existing?btn('view-point',t('查看监测点','View source'),'focus','text-btn','data-id="'+row.pointId+'"'):''}</div>
      ${sampleNote?`<p class="micro">${sampleNote}</p>`:''}
-     ${evidence(e,row.source,row.sessionId)}
+     ${evidence(e,row.source,row.sessionId,row.restored)}
      ${actions?`<ol class="actions-list">${actions}</ol>`:''}
      <label class="mon-field">${t('处置说明','Action notes')}
       <textarea id="incident-note" rows="2" maxlength="1000" placeholder="${t('记录核实情况或后续处理','Record findings or follow-up')}"></textarea>
@@ -937,7 +1007,8 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
        ${row.state==='open'?update('acknowledged',t('确认告警','Confirm alert'),'btn primary'):
           row.state==='acknowledged'?update('closed',t('完成处置','Resolve'),'btn primary'):
           update('open',t('重新核实','Reopen'))}
-     </div>${warning}</div>`,'monitor-dialog incident-dialog');
+     </div>${warning}</div>`,'monitor-dialog incident-dialog',releasePhoto);
+    if(!row.restored)mountPhotos(e,row.sessionId);
   }
   function disposition(key,next){
     const row=incidents.find(x=>x.key===key);
