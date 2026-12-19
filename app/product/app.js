@@ -49,7 +49,7 @@ const state = {
   server:null, offline:false, checking:false, busy:false, job:null, error:'', progress:null,
   file:null, fileUrl:null, duration:0, playhead:0, playbackError:false, results:null,
   selected:0, record:null, library:[], saving:false, dbError:false, filtering:'all', query:'',
-  imageKind:'full_frame', selectedRole:null, matching:false, revision:0, reportPage:0
+  imageKind:'full_frame', selectedRole:null, matching:false
 };
 const t = (zh,en) => state.lang==='zh' ? zh : en;
 const badge = (label,tone='')=>`<span class="badge ${tone}">${label}</span>`;
@@ -75,7 +75,7 @@ const fmtRole = role => ({
   scene_before:t('前场景','Context before'),scene_after:t('后场景','Context after')
 })[role] || '—';
 const nameOf = r=>basename(r?.name) || (r?.data?.mode==='MOCK'?t('流程演示','Mock demo'):t('分析报告','Analysis report'));
-let toastTimer, statusToken=0, dialogCancel, notice, progressTimer, requestSeq=0;
+let toastTimer, statusToken=0, dialogCancel, progressTimer, requestSeq=0;
 function toast(message, bad=false) {
   clearTimeout(toastTimer);
   el.alert.innerHTML=icon(bad?'alert':'ok')+`<span>${esc(message)}</span>`;
@@ -118,7 +118,7 @@ function available() {
 function header() {
   const a=labels(), current=state.page;
   const top=state.offline?t('服务未连接','Disconnected'):!state.server?t('检查中','Checking'):
-    state.busy||state.server?.busy?t('分析中','Working'):state.server.ready?t('本地服务就绪','Local service ready'):t('配置待检查','Check setup');
+    state.busy||state.server?.busy?t('分析中','Working'):state.server.ready?t('服务就绪','Service ready'):t('配置待检查','Check setup');
   const color=state.offline||(!state.server?.ready&&state.server)?'warn':!state.server?'muted':'good';
   document.documentElement.lang=t('zh-CN','en');
   document.title=(current==='desk'&&state.record?nameOf(state.record):a[current])+' · FallGuard';
@@ -156,9 +156,9 @@ function videoInput() {
   if (state.mode==='mock') return `<div class="stage mock"><div>${icon('film',35)}
     <h2>${t('使用内置模拟序列','Built-in test sequence')}</h2>
     <p>${t('演示候选、告警和报告流程，无需视频。','Explore candidates, alert decisions and reports without a video.')}</p>
-    <button class="text-btn" data-action="real">${t('返回本地分析','Back to local analysis')}${icon('arrow',16)}</button></div></div>`;
+    <button class="text-btn" data-action="real">${t('返回离线分析','Back to offline analysis')}${icon('arrow',16)}</button></div></div>`;
   if (state.file) return `<div class="stage loaded" data-drop>
-    <div class="player">${media()||`<div class="no-preview">${icon('film',31)}<p>${t('浏览器无法预览此编码。仍可提交给本地服务尝试解码。','This codec has no browser preview. The local service may still decode it.')}</p></div>`}</div>
+    <div class="player">${media()||`<div class="no-preview">${icon('film',31)}<p>${t('浏览器无法预览此编码。仍可提交给当前服务端解码。','This codec has no browser preview. The connected server may still decode it.')}</p></div>`}</div>
     <div class="file-line">${icon('video')}<b title="${esc(state.file.name)}">${esc(state.file.name)}</b><span>${fmtSize(state.file.size)}</span>
     ${state.busy?'':`<button class="text-btn" data-action="video">${t('更换','Replace')}</button>${iconBtn('removeVideo',t('移除视频','Remove video'),'close')}`}</div>
   </div>`;
@@ -182,7 +182,7 @@ function stageNote() {
   if (s.busy) return `<div class="note">${icon('clock')}<span>${t('服务正处理其他任务，请稍后刷新。','Another job is running. Refresh in a moment.')}</span><button class="text-btn" data-action="refresh">${t('刷新','Refresh')}</button></div>`;
   if (state.mode==='mock') return `<div class="note warning">${icon('alert',16)}<span>${t('模拟数据仅用于检查流程。','Simulated data for workflow testing only.')}</span></div>`;
   if (!ready()) return `<div class="note error">${icon('alert')}<span>${t('当前配置不可用。','Current configuration unavailable.')}</span><button class="text-btn" data-action="system">${t('检查环境','Check setup')}</button></div>`;
-  return `<div class="note">${icon('shield',17)}<span>${t('视频仅在当前服务端处理。','Processed on this server only.')}</span></div>`;
+  return `<div class="note">${icon('shield',17)}<span>${t('视频交给当前服务器离线处理。','Processed offline on this server.')}</span></div>`;
 }
 function setup() {
   const demo=state.mode==='mock';
@@ -190,7 +190,7 @@ function setup() {
     <div class="module-title"><h2>${t('分析设置','Analysis settings')}</h2>${iconBtn('system',labels().system,'settings')}</div>
     <div class="field">
       <div class="mode-group" role="group" aria-label="${t('分析模式','Analysis mode')}">
-        <button data-action="real" aria-pressed="${!demo}">${t('本地分析','Local analysis')}</button>
+        <button data-action="real" aria-pressed="${!demo}">${t('离线分析','Offline analysis')}</button>
         <button data-action="mock" aria-pressed="${demo}">${t('模拟演示','Demo')}</button>
       </div>
     </div>
@@ -239,7 +239,7 @@ function pageBar(title,buttons='',secondary='') {
 }
 function workspace() {
   if (state.record) return reportView();
-  return `${pageBar(labels().new,importButton())}
+  return `${pageBar(t('跌倒视频分析','Fall video analysis'),importButton())}
     <div class="workspace">${videoInput()}<div id="config">${state.busy?progressCard():setup()}</div></div>
     <section class="recent"><div class="module-title"><h2>${t('最近报告','Recent reports')}</h2>
       <button data-action="library" class="text-btn">${t('查看全部','View all')}${icon('right',14)}</button></div>
@@ -261,9 +261,10 @@ function historyRows(entries,recent=false) {
       const d=row.data,total=d.events.length, alerts=d.alerts.filter(a=>a.should_alert===true).length;
       const demo=d.mode==='MOCK', warning=d.alerts.length!==total||d.alerts.some(a=>a.semantic_assessment?.provider_success===false||a.semantic_assessment?.schema_valid===false);
       const title=esc(nameOf(row)), key=esc(row.key);
+      const suffix=/^[0-9a-f]{64}$/i.test(d.input_video?.sha256)?d.input_video.sha256.slice(0,10):'';
       return `<div class="report-row">
        <button data-action="open" data-key="${key}" class="report-name" title="${title}">${icon('doc',19)}
-       <span>${title}</span>${demo?badge(t('模拟','Demo'),'amber'):''}</button>
+       <span>${title}${suffix?`<small>SHA-256 · ${esc(suffix)}</small>`:''} </span>${demo?badge(t('模拟','Demo'),'amber'):''}</button>
        <span>${t(total+' 条候选',total+' candidates')}</span>
        <span>${demo?'—':alerts?badge(t(alerts+' 次告警',alerts+' alerts'),'red'):warning?badge(t('检查结果','Inspect'),'amber'):t('无告警','No alerts')}</span>
        <span>${row.reviewed?badge(t('已复核','Reviewed'),'teal'):t('未复核','Not reviewed')}</span>
@@ -305,7 +306,7 @@ function systemPage() {
     [t('单个文件上限','Upload limit'),s?maxSize()+' MB':'—'],
     [t('服务版本','Service version'),esc(s?.version)||'—'],
   ];
-  const health=s?s.busy?t('当前有任务在运行','A job is running'):s.ready?t('本地分析服务就绪','Local service ready'):t('部分组件尚未就绪','Setup incomplete'):
+  const health=s?s.busy?t('当前有任务在运行','A job is running'):s.ready?t('离线分析服务就绪','Service ready'):t('部分组件尚未就绪','Setup incomplete'):
     state.offline?t('无法连接服务','Cannot reach the service'):t('正在检查服务','Checking service');
   return `${pageBar(labels().system,`<button class="btn" data-action="refresh" ${state.checking?'disabled':''}>${state.checking?spin:icon('refresh',16)}${t('重新检查','Refresh')}</button>`)}
    <div class="workspace system">
@@ -387,7 +388,7 @@ function timeline(r) {
       }).join('')}
       <div class="chart-axis"><div></div><div>${ticks.map(v=>`<span>${v}</span>`).join('')}</div></div>
     </div>
-    <div class="plot-legend"><span>${t('候选窗口','Window')}</span><span>${t('核心帧','Core frame')}</span>${r.alerts&&r.mode==='REAL'?`<span>${t('产生告警','Alert')}</span>`:''}</div>
+    <div class="plot-legend"><span>${t('候选窗口','Window')}</span><span>${t('核心帧','Core frame')}</span>${all.some(e=>['uncertain','error'].includes(e.decision))?`<span class="check">${t('待复查','Check')}</span>`:''}${r.alerts&&r.mode==='REAL'?`<span class="alert">${t('产生告警','Alert')}</span>`:''}</div>
   </div>`;
 }
 function sourceBlock(r) {
@@ -430,11 +431,16 @@ function evidenceRow(e) {
   const hasImages=all.some(f=>f.images.length);
   const hasBoth=all.some(f=>f.images.some(x=>x.kind==='person_crop')&&f.images.some(x=>x.kind==='full_frame'));
   const canSeek=!!state.fileUrl&&!state.playbackError;
+  const missingText=canSeek?t('点击核心帧定位视频','Select a core frame to seek'):
+    state.results.hash&&!state.playbackError?t('关联视频后可查看画面','Link video to see frames'):t('仅有帧记录','Frame data only');
+  const coreImages=all.filter(f=>!f.scene).flatMap(f=>f.images);
+  const capturedType=coreImages.some(img=>img.kind==='person_crop')?
+    t('核心帧为人体裁剪','Cropped core frames'):t('原始画面','Full frames');
   return `<div class="evidence-block">
     <div class="evidence-title"><h3>${t('关键帧','Keyframes')}</h3>
       ${hasBoth?`<div class="view-switch"><button data-action="full" aria-pressed="${state.imageKind==='full_frame'}">${t('全景','Full frame')}</button>
       <button data-action="crop" aria-pressed="${state.imageKind==='person_crop'}">${t('人体裁剪','Person crop')}</button></div>`:
-       !hasImages?`<span>${t('报告仅含帧记录','Frame metadata only')}</span>`:''}</div>
+       `<span>${hasImages?capturedType:missingText}</span>`}</div>
     <div class="frames ${all.length>3?'five':''} ${hasImages?'with-images':''}">
       ${all.map((f,i)=>{
         const img=bestImage(f), seek=canSeek&&f.time!==null;
@@ -449,7 +455,7 @@ function evidenceRow(e) {
         </div>`;
       }).join('')}
     </div>
-    ${hasImages&&state.imageKind==='person_crop'&&all.some(f=>f.scene)?`<p class="micro">${t('前后场景保留完整视野。','Context images keep the full scene.')}</p>`:''}
+    ${hasImages?`<p class="micro">${t('图像仅供当前任务临时查看，保存报告不会保存图片。','Images are temporary for this job and excluded from saved reports.')}</p>`:''}
   </div>`;
 }
 function detailBlock(e,r) {
@@ -569,7 +575,7 @@ function openModal(title,html,style='',onClose) {
 }
 function help() {
   const tips=[
-    [t('本地分析','Local analysis'),t('选择完整视频，或用摄像头录制一段无声视频。检查检测模型后开始分析。视频在连接的服务端逐帧处理，摄像头录制不提供持续实时监控。','Select a complete video or record a silent clip. Choose a detector, then run analysis. Clips are processed on the connected server, without live monitoring.')],
+    [t('离线分析','Offline analysis'),t('选择完整视频，或用摄像头录制一段无声视频。检查检测模型后开始分析。视频在连接的服务端逐帧处理，摄像头录制不提供持续实时监控。','Select a complete video or record a silent clip. Choose a detector, then run analysis. Clips are processed on the connected server, without live monitoring.')],
     [t('复核告警','Review decisions'),t('候选是待复核的片段。同一动作可能产生多个候选，系统会抑制重复告警。选中候选检查关键帧和模型原文。模型置信度不能代替实测准确率，告警决策也不保证通知送达。','A single motion may create several candidates. Select one to inspect its keyframes, duplicate handling and original explanation. Model confidence is not measured accuracy. An alert decision does not guarantee delivery.')],
     [t('导入与导出','Import and export'),t('导入不超过 5 MB 的 FallGuard JSON。报告在浏览器中解析，文件中的图像路径不会自动读取。原报告含 SHA-256 时，可重新关联原视频。下载的 JSON 保留原始决策，不包含浏览器的人工复核标记。','Open a FallGuard JSON file up to 5 MB. Imports are read in the browser, without loading embedded file paths. Relink the original video if the report includes its SHA-256. Export keeps the original decisions without local review marks.')],
     [t('数据与隐私','Data & privacy'),t('仅在选择“保存到报告库”后，浏览器才存储报告数据和复核标记，不保存视频和证据图。数据库由当前浏览器与站点共用。清空报告库不会删除导出文件或服务端数据。请仅处理有权使用的素材。','Only explicit saves add reports and review marks to this browser’s storage for this site. Videos and images are excluded. Clearing this library does not erase exports or files stored on the server. Process authorized media only.')],
@@ -688,7 +694,6 @@ function exportJSON() {
   setTimeout(()=>URL.revokeObjectURL(url),3000);
 }
 function clearFile() {
-  state.revision++;
   if(state.fileUrl)URL.revokeObjectURL(state.fileUrl);
   state.file=null;state.fileUrl=null;state.playhead=0;state.duration=0;state.playbackError=false;
 }
@@ -722,6 +727,7 @@ async function pickVideo(file) {
   }catch(err){state.matching=false;paint();toast(message(err),true);}
 }
 function reportFrom(row,links=[],keepVideo=false) {
+  el.alert.className='';
   const view=parseReport(row.data,links);
   if(!keepVideo)clearFile();
   state.record=row;state.results=view;
@@ -807,6 +813,7 @@ function zoom(i) {
 
 let submitting, retries=0, lastStage, cameraStop;
 function navigate(page) {
+  el.alert.className='';
   if(state.matching)return;
   if(page===state.page) {
     window.scrollTo(0,0);
@@ -934,7 +941,9 @@ async function capture() {
     stream=await navigator.mediaDevices.getUserMedia({video:true,audio:false});
     if(!active){release();return;}
     $('#camera').srcObject=stream;
-    const types=['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm','video/mp4'];
+    await $('#camera').play();
+    if(!active)return;
+    const types=['video/webm;codecs=vp8','video/webm;codecs=vp9','video/webm','video/mp4'];
     const mime=types.find(type=>MediaRecorder.isTypeSupported(type));
     recorder=new MediaRecorder(stream,mime?{mimeType:mime}:undefined);
     recorder.ondataavailable=({data})=>{
@@ -959,7 +968,8 @@ async function capture() {
       if(recorder.state==='recording'){recorder.stop();btn.disabled=true;return;}
       try {recorder.start(750);} catch { closeModal(); toast(message('camera'),true); return; }
       const start=Date.now();
-      btn.className='btn danger';
+      btn.className='btn danger';btn.disabled=true;
+      setTimeout(()=>{if(active&&recorder.state==='recording')btn.disabled=false;},1100);
       btn.textContent=t('结束并使用片段','Stop & use clip');
       timer=setInterval(()=>{status.textContent=t('录制中 ','Recording ')+fmtTime((Date.now()-start)/1000).split('.')[0];},300);
     });

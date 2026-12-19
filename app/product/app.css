@@ -200,7 +200,8 @@ progress{width:100%;height:9px;accent-color:var(--green);margin-block:18px 9px}
 .plot-legend span{gap:6px}
 .plot-legend span:before{content:"";width:15px;height:8px;background:#7e9f99;border-radius:1px}
 .plot-legend span:nth-child(2):before{width:2px;height:11px;background:#183c40}
-.plot-legend span:nth-child(3):before{background:#c05b48}
+.plot-legend span.alert:before{background:#c05b48}
+.plot-legend span.check:before{background:#ccaa72}
 .link-bar{font-size:13px;border-top:1px solid var(--hair);padding:13px 24px;color:var(--muted)}
 .empty-source{display:grid;place-content:center;text-align:center;min-height:195px;gap:13px;color:#8ea7a1;justify-items:center}
 .candidate-list{overflow:hidden}
@@ -341,7 +342,7 @@ dialog.image,dialog.camera{width:min(900px,100% - 32px)}
   .link-bar{font-size:12px}
   .chart-track,.chart-axis{gap:6px;grid-template-columns:70px minmax(0,1fr)}
   .summary{gap:8px}
-  .summary span:last-child:before{display:none!important}
+  .summary span:last-child:before{margin-inline-end:8px}
   .file-line{gap:8px}
   .file-line>.ic{display:none}
   .source-player .file-line{flex-wrap:wrap}
@@ -476,3 +477,4 @@ body{background:white}
 .surface,.frame{break-inside:avoid}
 .chart-track rect,.badge{print-color-adjust:exact}
 }
+.report-name small{display:block;color:var(--muted);font-size:11px;font-weight:400;margin-top:3px;letter-spacing:.01em;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
