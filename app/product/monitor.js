@@ -945,7 +945,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     const note=clean($('#incident-note')?.value,1000);
     if(next==='note'&&!note)return validation(t('请填写备注内容。','Enter a note.'));
     if(next!=='note')row.state=next;
-    row.actions.push({state:row.state,note,at:Date.now()});
+    row.actions.push({at:Date.now(),state:row.state,note});
     saveIncident(row);
     if(next==='acknowledged'||next==='note'||next==='open')inspect(key);else closeModal();
     updateFeeds();
