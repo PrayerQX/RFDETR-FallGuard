@@ -29,11 +29,21 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 
+from app.live_monitor import LIMIT, LiveHub, install_routes, sample_ready
 from app.workbench_worker import MODELS, QWEN, checkpoint
 from fallguard.device import inspect_device
 
 PUBLIC = Path(__file__).resolve().parent / "product"
-ASSETS = {"index.html", "app.css", "app.js", "report.js", "icon.svg"}
+ASSETS = {
+    "index.html",
+    "app.css",
+    "app.js",
+    "report.js",
+    "icon.svg",
+    "stream.js",
+    "monitor.js",
+    "monitor.css",
+}
 FORMATS = {".mp4", ".webm", ".avi", ".mov", ".mkv", ".m4v"}
 MAX_UPLOAD_MB = 512
 MAX_BYTES = MAX_UPLOAD_MB * 1024 * 1024
@@ -161,6 +171,7 @@ class Workspace:
         self.jobs: dict[str, Job] = {}
         self.lock = threading.RLock()
         self.closed = False
+        self.stream_count = 0
 
     def busy(self) -> bool:
         with self.lock:
@@ -168,7 +179,7 @@ class Workspace:
 
     def reserve(self, mode: str, model: str) -> Job:
         with self.lock:
-            if self.closed or self.busy():
+            if self.closed or self.busy() or self.stream_count:
                 raise HTTPException(409, "Another job is in progress")
             self.root.mkdir(parents=True, exist_ok=True)
             temp = tempfile.TemporaryDirectory(dir=self.root.resolve(), prefix="review-")
@@ -291,11 +302,13 @@ def save_upload(upload: UploadFile, destination: Path) -> None:
 
 def build_app(root: Path = Path("artifacts/workbench")) -> FastAPI:
     workspace = Workspace(root)
+    hub = LiveHub(workspace)
 
     async def cleanup() -> None:
         while True:
             await asyncio.sleep(60)
             await asyncio.to_thread(workspace.expire)
+            await asyncio.to_thread(hub.expire)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -307,11 +320,13 @@ def build_app(root: Path = Path("artifacts/workbench")) -> FastAPI:
             with contextlib.suppress(asyncio.CancelledError):
                 await sweep
             await asyncio.to_thread(workspace.close)
+            await asyncio.to_thread(hub.expire, True)
 
     app = FastAPI(
         title="FallGuard", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
     )
     app.state.workspace = workspace
+    app.state.hub = hub
 
     async def protect(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
@@ -346,7 +361,13 @@ def build_app(root: Path = Path("artifacts/workbench")) -> FastAPI:
         return response
 
     def status() -> Json:
-        return {**capabilities(), "busy": workspace.busy()}
+        return {
+            **capabilities(),
+            "busy": workspace.busy() or workspace.stream_count > 0,
+            "samples": sample_ready(),
+            "streams": workspace.stream_count,
+            "stream_limit": LIMIT,
+        }
 
     def submit(
         mode: str = Form("real"),
@@ -405,6 +426,11 @@ def build_app(root: Path = Path("artifacts/workbench")) -> FastAPI:
         }
         return FileResponse(PUBLIC / asset, media_type=media[Path(asset).suffix])
 
+    def live_ready() -> bool:
+        current = capabilities()
+        return bool(current["ready"] and current["checkpoints"]["small"])
+
+    install_routes(app, hub, live_ready)
     app.middleware("http")(protect)
     app.add_api_route("/api/status", status, methods=["GET"])
     app.add_api_route("/api/jobs", submit, methods=["POST"], status_code=202)
