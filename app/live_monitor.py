@@ -12,6 +12,8 @@ import tempfile
 import threading
 import time
 import uuid
+from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
@@ -30,6 +32,7 @@ from fallguard.schemas import (
     FrameMetadata,
     SemanticAssessment,
     SemanticReviewRequest,
+    TrackedDetection,
 )
 from fallguard.semantic.router import SemanticReviewRouter
 
@@ -139,6 +142,15 @@ class GuardedRouter(SemanticReviewRouter):
         super().__init__(router.config, router.providers)
         self.lock = threading.Lock()
 
+    def warm_camera(self) -> None:
+        # A camera should not have to wait for a cold model at its first fall candidate.
+        with self.lock:
+            provider = self.providers.get("local_qwen")
+            if provider is not None:
+                preload = getattr(provider, "load", None)
+                if preload is not None:
+                    preload()
+
     def review(self, request: SemanticReviewRequest) -> SemanticAssessment:
         with self.lock:
             return super().review(request)
@@ -175,6 +187,87 @@ def flag_overlaps(
 
 
 @dataclass
+class Observation:
+    metadata: FrameMetadata
+    jpeg: bytes
+    tracks: list[TrackedDetection]
+
+
+class OrderedReview:
+    """Bounded camera handoff. The worker alone owns temporal and semantic state.
+
+    Throttle admission at the memory limit, never reorder or discard accepted frames.
+    The decoder can continue replacing its latest input independently.
+    """
+
+    def __init__(self, consume: Callable[[Observation], list[Json]]) -> None:
+        self.consume = consume
+        self.jobs: deque[Observation] = deque()
+        self.size = 0
+        self.count = 0
+        self.through = -1
+        self.events: list[Json] = []
+        self.condition = threading.Condition()
+        self.closed = False
+        self.error = False
+        self.thread = threading.Thread(target=self._run, daemon=True, name="ordered-review")
+        self.thread.start()
+
+    def _run(self) -> None:
+        try:
+            while True:
+                with self.condition:
+                    self.condition.wait_for(lambda: self.closed or bool(self.jobs))
+                    if not self.jobs:
+                        return
+                    job = self.jobs.popleft()
+                    self.size -= len(job.jpeg)
+                    self.condition.notify_all()
+                events = self.consume(job)
+                with self.condition:
+                    self.events = events
+                    self.through = job.metadata.frame_id
+                    self.count += 1
+                    self.condition.notify_all()
+        except Exception:
+            with self.condition:
+                self.error = True
+                self.closed = True
+                self.condition.notify_all()
+
+    def submit(self, job: Observation) -> None:
+        with self.condition:
+            self.condition.wait_for(
+                lambda: (
+                    self.closed
+                    or (len(self.jobs) < 180 and self.size + len(job.jpeg) <= 16 * 1024 * 1024)
+                )
+            )
+            if self.closed:
+                raise RuntimeError("Camera review stopped")
+            self.jobs.append(job)
+            self.size += len(job.jpeg)
+            self.condition.notify_all()
+
+    def snapshot(self) -> tuple[list[Json], int, int]:
+        with self.condition:
+            if self.error:
+                raise RuntimeError("Camera review failed")
+            return self.events, self.through, self.count
+
+    def close(self, flush: bool) -> None:
+        with self.condition:
+            self.closed = True
+            if not flush:
+                self.jobs.clear()
+                self.size = 0
+            self.condition.notify_all()
+        self.thread.join()
+        if flush and self.error:
+            raise RuntimeError("Camera review failed")
+
+
+@dataclass
 class Channel:
     pipeline: FallGuardPipeline
     temp: tempfile.TemporaryDirectory[str]
@@ -192,7 +285,24 @@ class Channel:
     overlaps: dict[tuple[int, int], list[tuple[int, float]]] = field(default_factory=dict)
     hints: dict[str, Json] = field(default_factory=dict)
 
-    def collect(self, result: PipelineResult, final: bool = False) -> Json:
+    review: OrderedReview | None = None
+
+    def __post_init__(self) -> None:
+        if self.source in {"camera", "rtsp"}:
+            self.review = OrderedReview(self._consume)
+
+    def _consume(self, job: Observation) -> list[Json]:
+        import cv2
+        import numpy as np
+
+        bgr = cv2.imdecode(
+            np.frombuffer(job.jpeg, dtype=np.uint8),
+            cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION,
+        )
+        result = self.pipeline.process_tracked(bgr, job.metadata, job.tracks)
+        return self.reviewed_events(result, job.metadata.frame_id)
+
+    def reviewed_events(self, result: PipelineResult, number: int) -> list[Json]:
         for decision in result.alerts:
             self.alerts[decision.event_id] = decision
         # A complete per-source history belongs to this session only. Keep response size bounded.
@@ -209,13 +319,13 @@ class Channel:
             if score >= 0.95 and left.track_id != right.track_id:
                 a, b = sorted([left.track_id, right.track_id])
                 rows = self.overlaps.setdefault((a, b), [])
-                rows.append((self.frame, score))
+                rows.append((number, score))
                 del rows[:-360]
-        if self.frame % 120 == 0:
+        if number % 120 == 0:
             self.overlaps = {
                 key: history
                 for key, history in self.overlaps.items()
-                if history[-1][0] >= self.frame - 1200
+                if history[-1][0] >= number - 1200
             }
         events = [describe(e, self.alerts.get(e.event_id)) for e in window.values()]
         flag_overlaps(events, self.overlaps)
@@ -225,6 +335,14 @@ class Channel:
                     k: event[k] for k in ("possibleDuplicateOf", "overlapIou", "overlapFrame")
                 }
             event.update(self.hints.get(event["id"], {}))
+        return events
+
+    def collect(self, result: PipelineResult, final: bool = False) -> Json:
+        if self.review is not None and not final:
+            events, through, count = self.review.snapshot()
+        else:
+            events = self.reviewed_events(result, self.frame)
+            through, count = self.frame, self.processed
         return {
             "sessionId": self.session,
             "source": self.source,
@@ -233,6 +351,8 @@ class Channel:
             "width": self.width,
             "height": self.height,
             "processed": self.processed,
+            "reviewedThrough": through,
+            "reviewQueue": self.processed - count,
             "status": "ended" if final else "running",
             "tracks": [
                 {
@@ -290,7 +410,17 @@ class Channel:
             frame_width=w,
             frame_height=h,
         )
-        result = self.pipeline.process_frame(bgr, metadata)
+        if self.review is not None:
+            detector = self.pipeline.detector
+            tracker = self.pipeline.tracker
+            if detector is None or tracker is None:
+                raise RuntimeError("Missing camera frontend")
+            detections = detector.predict_frame(bgr, metadata)
+            tracked = tracker.update(detections, metadata)
+            self.review.submit(Observation(metadata, jpeg, tracked))
+            result = PipelineResult(detections=detections, tracked_detections=tracked)
+        else:
+            result = self.pipeline.process_frame(bgr, metadata)
         self.frame = number
         self.timestamp = at
         self.width = w
@@ -310,8 +440,8 @@ class LiveHub:
         self.detector: Any = None
         self.router: SemanticReviewRouter | None = None
 
-    def start(self, source: str) -> Json:
-        if source not in ("camera", "file"):
+    def start(self, source: str, *, network: bool = False) -> Json:
+        if (network and source != "rtsp") or (not network and source not in ("camera", "file")):
             raise HTTPException(400, "Choose a camera or recorded video")
         with self.io:
             with self.workspace.lock:
@@ -356,7 +486,10 @@ class LiveHub:
                     raise RuntimeError("Detector unavailable")
                 pipe.detector.load()
                 self.detector = GuardedDetector(pipe.detector)
-                self.router = GuardedRouter(pipe.semantic_router)
+                router = GuardedRouter(pipe.semantic_router)
+                self.router = router
+                if source in {"camera", "rtsp"}:
+                    router.warm_camera()
                 pipe.detector = self.detector
                 pipe.semantic_router = self.router
             else:
@@ -380,12 +513,14 @@ class LiveHub:
             self._get(uid).last_seen = time.monotonic()
             return {"sessionId": uid}
 
-    def frame(self, uid: str, frame: int, at: float, jpeg: bytes) -> Json:
+    def frame(self, uid: str, frame: int, at: float, jpeg: bytes, *, network: bool = False) -> Json:
         with self.io:
             channel = self._get(uid)
         with channel.serial:
             with self.io:
                 self._get(uid)
+            if (channel.source == "rtsp") != network:
+                raise HTTPException(409, "Mismatched input type")
             try:
                 return channel.accept(frame, at, jpeg)
             except HTTPException:
@@ -395,13 +530,17 @@ class LiveHub:
                     self._drop(uid)
                 raise HTTPException(500, "Frame analysis failed. Reconnect this point.") from exc
 
-    def finish(self, uid: str) -> Json:
+    def finish(self, uid: str, *, network: bool = False) -> Json:
         with self.io:
             channel = self._get(uid)
         with channel.serial:
             with self.io:
                 self._get(uid)
+            if (channel.source == "rtsp") != network:
+                raise HTTPException(409, "Mismatched input type")
             try:
+                if channel.review is not None:
+                    channel.review.close(flush=True)
                 return channel.collect(channel.pipeline.finish(), final=True)
             finally:
                 with self.io:
@@ -425,6 +564,8 @@ class LiveHub:
         channel = self.channels.pop(uid)
         try:
             # The hub owns both model objects; a channel only owns its temporal state.
+            if channel.review is not None:
+                channel.review.close(flush=False)
             pipe = channel.pipeline
             pipe.detector = None
             pipe.semantic_router = SemanticReviewRouter(pipe.semantic_router.config, {})
@@ -439,6 +580,8 @@ class LiveHub:
     def expire(self, shutdown: bool = False) -> None:
         with self.io:
             for uid, c in list(self.channels.items()):
+                if c.source == "rtsp" and not shutdown:
+                    continue  # CameraManager owns its viewer lease independently of frame traffic.
                 if (shutdown or time.monotonic() - c.last_seen > LEASE) and c.serial.acquire(
                     blocking=False
                 ):
@@ -473,8 +616,11 @@ def install_routes(app: FastAPI, hub: LiveHub, ready: Any) -> None:
         data = await request.body()
         return await asyncio.to_thread(hub.frame, uid, frame, at, data)
 
+    def close_browser(uid: str) -> Json:
+        return hub.finish(uid)
+
     app.add_api_route("/api/samples/{case}/{asset}", sample, methods=["GET", "HEAD"])
     app.add_api_route("/api/streams", begin, methods=["POST"])
     app.add_api_route("/api/streams/{uid}", push, methods=["PUT"])
     app.add_api_route("/api/streams/{uid}/keep", hub.refresh, methods=["POST"])
-    app.add_api_route("/api/streams/{uid}", hub.finish, methods=["DELETE"])
+    app.add_api_route("/api/streams/{uid}", close_browser, methods=["DELETE"])

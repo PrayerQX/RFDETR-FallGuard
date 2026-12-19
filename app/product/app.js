@@ -86,7 +86,7 @@ function toast(message, bad=false) {
 function announce(message){ $('#announcer').textContent = message; }
 function labels() {
   return {
-    monitor:t('监测总览','Monitor'),ledger:t('告警记录','Alerts'),desk:t('录像分析','Video analysis'),library:t('报告库','Reports'),system:t('运行环境','System'),
+    monitor:t('实时监测','Live'),ledger:t('告警记录','Alerts'),desk:t('录像复核','Review'),library:t('报告库','Reports'),system:t('运行环境','System'),
     import:t('导入报告','Import report'),save:t('保存到报告库','Save report'),
     new:t('新建分析','New analysis'),help:t('使用帮助','Help'),download:t('导出 JSON','Export JSON')
   };
@@ -117,12 +117,12 @@ function available() {
     (state.mode==='mock' || (ready() && !!state.file && state.file.size<=maxSize()*1024*1024));
 }
 function header() {
-  const a=labels(), current=state.page;
+  const a=labels(), current=state.page==='monitor'&&!mon.realTime()?'desk':state.page;
   const top=state.offline?t('服务未连接','Disconnected'):!state.server?t('检查中','Checking'):
-    state.busy||state.server?.busy?t('分析中','Working'):state.server.ready?t('服务就绪','Service ready'):t('配置待检查','Check setup');
+    mon.cameraCount()?t('监测服务已连接','Connected'):state.busy||state.server?.busy?t('分析中','Working'):state.server.ready?t('服务就绪','Service ready'):t('配置待检查','Check setup');
   const color=state.offline||(!state.server?.ready&&state.server)?'warn':!state.server?'muted':'good';
   document.documentElement.lang=t('zh-CN','en');
-  document.title=(current==='desk'&&state.record?nameOf(state.record):a[current])+' · FallGuard';
+  document.title=(state.page==='monitor'&&!mon.realTime()?t('录像复核','Review'):current==='desk'&&state.record?nameOf(state.record):a[current])+' · FallGuard';
   el.header.innerHTML=`<div class="top wrap">
     <button class="brand" data-action="monitor" aria-label="FallGuard"><img src="./icon.svg" width="34" height="34" alt="">FallGuard</button>
     <nav aria-label="${t('主导航','Main')}">
@@ -242,8 +242,13 @@ function pageBar(title,buttons='',secondary='') {
 }
 function workspace() {
   if (state.record) return reportView();
-  return `${pageBar(t('跌倒视频分析','Fall video analysis'),importButton())}
+  return `${pageBar(t('录像复核','Recorded video review'),importButton())}
     <div class="workspace">${videoInput()}<div id="config">${state.busy?progressCard():setup()}</div></div>
+    <div class="review-tools surface">
+      <div><strong>${t('回放与测试','Playback and testing')}</strong><p>${t('仅用于复查录像，记录与摄像头告警分开保存。','These records are kept separate from camera alerts.')}</p></div>
+      <div class="buttons"><button class="btn" data-mon="files">${t('录像送检测试','Test recorded stream')}</button>
+      <button class="btn" data-mon="samples">${t('样例回放','Play samples')}</button></div>
+    </div>
     <section class="recent"><div class="module-title"><h2>${t('最近报告','Recent reports')}</h2>
       <button data-action="library" class="text-btn">${t('查看全部','View all')}${icon('right',14)}</button></div>
     <div id="recent-list">${historyRows(state.library.slice(0,3),true)}</div></section>`;
@@ -587,10 +592,12 @@ function openModal(title,html,style='',onClose) {
 }
 function help() {
   const tips=[
-    [t('多房间监测','Room monitoring'),t('在监测总览中添加区域和监测点。摄像头需要浏览器授权，录像按播放进度采样。仅在启动后发送采样画面，画面在当前服务器上处理。服务负载较高时可能跳帧或延后。本页临时缓存近期画面，供核实候选事件，刷新后清除。离开浏览器前请停止监测。','Create areas and sources from Monitor. Camera access requires permission. Camera or recorded video frames are sampled and processed on the connected server after you start. Frames may be skipped during high load. This tab temporarily holds recent frames for review. Reloading clears them. Stop monitoring before you leave.')],
+    [t('实时监测','Live monitoring'),t('选择区域和监测点，接入本机或已配置的网络摄像头。启动后，服务器持续分析采样画面。切换区域不会停止其他房间的监测。停止后再离开页面，刷新会中断监测。','Choose an area and connect a local or configured network camera. Monitoring continues across areas. Stop before leaving. Reloading interrupts monitoring.')],
+    [t('如何读懂响应时间','Reading timing'),t('本机摄像头的往返时间从浏览器采样算到跟踪结果返回。网络摄像头的跟踪时间从服务器解码取帧算到跟踪结果就绪。疑似跌倒还需收集动作前后画面并完成语义研判。负载高时可能跳帧。','Local round trip measures sampling to tracking response. Network tracking starts after decoding on the server. A fall alert also requires context frames and semantic review. Frames may be skipped under load.')],
+    [t('画面与隐私','Video privacy'),t('模糊画面只改变监测墙显示。服务器仍处理清晰画面，事件详情可显示近期关键帧。请在授权范围内使用。','Blur only affects the wall. Clear frames are processed and recent evidence may appear in event details. Use only authorized cameras.')],
     [t('样例回放','Sample playback'),t('回放使用脱敏片段和已归档的分析结果。它不调用推理模型。样例与实际监测的告警记录分开保存。','Playback displays de-identified video with previously computed results. It runs no inference. Sample alerts are separate from monitoring alerts.')],
     [t('告警处置','Handling alerts'),t('从告警队列核查轨迹、时间与研判依据。确认后可记录后续处理，也可将误报单独标记。复核和处置仅写入此浏览器，不触发外部通知。导出备份可保存区域配置与告警历史，不包含视频。','Review the track, timing and reasons. Acknowledge and close the incident or mark it a false alarm. Actions are local to this browser and send no notifications. Export a backup to keep areas and alert history without video.')],
-    [t('离线分析','Offline analysis'),t('选择完整视频，或用摄像头录制一段无声视频。检查检测模型后开始分析。视频在连接的服务端逐帧处理，摄像头录制不提供持续实时监控。','Select a complete video or record a silent clip. Choose a detector, then run analysis. Clips are processed on the connected server, without live monitoring.')],
+    [t('录像复核','Offline analysis'),t('选择完整视频，或用摄像头录制一段无声视频。检查检测模型后开始分析。视频在连接的服务端逐帧处理，摄像头录制不提供持续实时监控。','Select a complete video or record a silent clip. Choose a detector, then run analysis. Clips are processed on the connected server, without live monitoring.')],
     [t('复核告警','Review decisions'),t('候选是待复核的片段。同一动作可能产生多个候选，系统会抑制重复告警。选中候选检查关键帧和模型原文。模型置信度不能代替实测准确率，告警决策也不保证通知送达。','A single motion may create several candidates. Select one to inspect its keyframes, duplicate handling and original explanation. Model confidence is not measured accuracy. An alert decision does not guarantee delivery.')],
     [t('导入与导出','Import and export'),t('导入不超过 5 MB 的 FallGuard JSON。报告在浏览器中解析，文件中的图像路径不会自动读取。原报告含 SHA-256 时，可重新关联原视频。下载的 JSON 保留原始决策，不包含浏览器的人工复核标记。','Open a FallGuard JSON file up to 5 MB. Imports are read in the browser, without loading embedded file paths. Relink the original video if the report includes its SHA-256. Export keeps the original decisions without local review marks.')],
     [t('数据与隐私','Data & privacy'),t('仅在选择“保存到报告库”后，浏览器才存储报告数据和复核标记，不保存视频和证据图。数据库由当前浏览器与站点共用。清空报告库不会删除导出文件或服务端数据。请仅处理有权使用的素材。','Only explicit saves add reports and review marks to this browser’s storage for this site. Videos and images are excluded. Clearing this library does not erase exports or files stored on the server. Process authorized media only.')],
@@ -999,7 +1006,8 @@ async function capture() {
 function action(action,button) {
   const i=Number(button.dataset.index);
   switch(action) {
-    case 'monitor':case 'ledger':case 'desk':case 'library':case 'system':navigate(action);break;
+    case 'monitor':mon.toLive();navigate('monitor');header();break;
+    case 'ledger':case 'desk':case 'library':case 'system':navigate(action);break;
     case 'lang':
       state.lang=t('en','zh');storageWrite('lang',state.lang);paint();break;
     case 'help':help();break;

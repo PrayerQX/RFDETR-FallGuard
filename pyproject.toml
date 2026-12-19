@@ -33,6 +33,7 @@ rfdetr = ["rfdetr==1.9.1"]
 rfdetr-train = ["rfdetr[train]==1.9.1"]
 tracking = ["supervision==0.30.0"]
 ui = ["gradio==6.22.0"]
+network-camera = ["av>=14,<19"]
 workbench = [
   "fastapi>=0.116,<1",
   "uvicorn>=0.33,<1",

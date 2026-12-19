@@ -1,4 +1,4 @@
-"""Single-user, loopback-only FallGuard review workspace.
+"""Single-user, loopback-only FallGuard monitoring and review service.
 
 Launch from the repository root with python -m app.workbench. Reports imported in
 the browser never enter the server or the inference worker.
@@ -30,6 +30,7 @@ from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from app.live_monitor import LIMIT, LiveHub, install_routes, sample_ready
+from app.network_camera import CameraManager, install_network
 from app.workbench_worker import MODELS, QWEN, checkpoint
 from fallguard.device import inspect_device
 
@@ -303,11 +304,13 @@ def save_upload(upload: UploadFile, destination: Path) -> None:
 def build_app(root: Path = Path("artifacts/workbench")) -> FastAPI:
     workspace = Workspace(root)
     hub = LiveHub(workspace)
+    cameras = CameraManager(hub)
 
     async def cleanup() -> None:
         while True:
             await asyncio.sleep(60)
             await asyncio.to_thread(workspace.expire)
+            await asyncio.to_thread(cameras.sweep)
             await asyncio.to_thread(hub.expire)
 
     @asynccontextmanager
@@ -319,6 +322,7 @@ def build_app(root: Path = Path("artifacts/workbench")) -> FastAPI:
             sweep.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await sweep
+            await asyncio.to_thread(cameras.sweep, True)
             await asyncio.to_thread(workspace.close)
             await asyncio.to_thread(hub.expire, True)
 
@@ -327,6 +331,7 @@ def build_app(root: Path = Path("artifacts/workbench")) -> FastAPI:
     )
     app.state.workspace = workspace
     app.state.hub = hub
+    app.state.cameras = cameras
 
     async def protect(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
@@ -363,6 +368,7 @@ def build_app(root: Path = Path("artifacts/workbench")) -> FastAPI:
     def status() -> Json:
         return {
             **capabilities(),
+            **cameras.public(),
             "busy": workspace.busy() or workspace.stream_count > 0,
             "samples": sample_ready(),
             "streams": workspace.stream_count,
@@ -431,6 +437,7 @@ def build_app(root: Path = Path("artifacts/workbench")) -> FastAPI:
         return bool(current["ready"] and current["checkpoints"]["small"])
 
     install_routes(app, hub, live_ready)
+    install_network(app, cameras, live_ready)
     app.middleware("http")(protect)
     app.add_api_route("/api/status", status, methods=["GET"])
     app.add_api_route("/api/jobs", submit, methods=["POST"], status_code=202)
@@ -445,7 +452,9 @@ def build_app(root: Path = Path("artifacts/workbench")) -> FastAPI:
 def main() -> None:
     import uvicorn
 
-    parser = argparse.ArgumentParser(description="FallGuard local video review workspace")
+    parser = argparse.ArgumentParser(
+        description="FallGuard live camera monitoring and video review"
+    )
     parser.add_argument("--port", type=int, default=7861)
     args = parser.parse_args()
     uvicorn.run(

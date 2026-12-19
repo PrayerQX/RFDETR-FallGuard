@@ -257,3 +257,111 @@ export function createMonitor({video,onUpdate,onError,onFrames}){
     }
   }
 }
+
+// One server-owned RTSP subscription per point. Only opaque device keys enter the browser.
+// Keep pulling while a different area is selected. Never poll the private camera address.
+export function createNetworkMonitor({image,onUpdate,onFrames,onError}){
+  let uid='',opening,ending,closing=false,abandoned=false,preview=-1,processed=-1;
+  const captured=new Set(),pending=new Set(),history=new Map();
+  let tracks=[];
+  const route=()=>'/api/camera-sessions/'+uid;
+  const description=problem=>message(({expired:'expired',analysis:500,connection:'rtsp',interrupted:'rtsp'})[problem]||'disconnection');
+  function gather(events){
+    if(!uid||!onFrames)return;
+    for(const ev of events||[]){
+      if(ev.phase==='pending'||!ev.id||captured.has(ev.id))continue;
+      const refs=[...(ev.keyframes||[])];
+      if(ev.contextFrames?.length===2){
+        refs.unshift({frame:ev.contextFrames[0],role:'scene_before'});
+        refs.push({frame:ev.contextFrames[1],role:'scene_after'});
+      }
+      if(!refs.length)continue;
+      captured.add(ev.id);
+      if(captured.size>512)captured.delete(captured.values().next().value);
+      const session=uid;
+      const photos=Promise.all(refs.map(async({role,frame})=>{
+        if(!Number.isSafeInteger(frame)||frame<0)return;
+        try{
+          const r=await fetch(route()+'/frames/'+frame,{cache:'no-store',signal:AbortSignal.timeout(5000)});
+          if(!r.ok)return;
+          const jpeg=await r.blob(),at=Number(r.headers.get('X-Frame-Time'));
+          if(jpeg.type==='image/jpeg'&&Number.isFinite(at))return {role,frame,jpeg,at};
+        }catch{/* Missing evidence must never suppress an alert. */}
+      })).then(items=>{
+        const kept=items.filter(Boolean);
+        if(kept.length&&!abandoned)onFrames(session,ev.id,kept);
+      }).finally(()=>pending.delete(photos));
+      pending.add(photos);
+    }
+  }
+  function abandon(){
+    closing=abandoned=true;
+    if(uid)fetch(route(),{method:'DELETE',keepalive:true}).catch(()=>{});
+    image.removeAttribute('src');
+  }
+  async function finish(problem='',reason=''){
+    if(ending)return ending;
+    closing=true;onUpdate({status:'stopping',tracks:[]});
+    ending=(async()=>{
+      let result={};
+      try{
+        await opening;
+        if(uid&&!abandoned){
+          await Promise.allSettled([...pending]);
+          result=await json(route(),{method:'DELETE'});
+          problem=problem||result.problem;
+        }
+      }catch(e){reason=reason||(e.name==='Error'?e.message:message('disconnection'));}
+      window.removeEventListener('pagehide',abandon);
+      image.removeAttribute('src');history.clear();captured.clear();
+      if(abandoned)return;
+      const text=reason||(problem?description(problem):'');
+      onUpdate({...result,sessionId:uid,source:'rtsp',status:text?'disconnected':'ended',message:text,tracks:[]});
+      if(text)onError?.(text);
+    })();
+    return ending;
+  }
+  function trail(data){
+    if(data.processed!==processed){
+      processed=data.processed;
+      for(const [id,row] of history)if(data.sourceTime-row.at>3)history.delete(id);
+      tracks=(data.tracks||[]).map(t=>{
+        const [x,y,u,v]=t.box,points=history.get(t.id)?.points||[];
+        points.push([(x+u)/2,(y+v)/2]);if(points.length>18)points.shift();
+        history.set(t.id,{at:data.sourceTime,points});return {...t,trail:points.slice()};
+      });
+    }
+    return data.aligned&&data.ageMs<600&&data.inputAgeMs<1500?tracks:[];
+  }
+  async function loop(){
+    try{
+      while(!closing){
+        const before=performance.now();
+        const data=await json(route()+'?after='+preview,{},8000);
+        if(closing)return;
+        if(data.preview){
+          image.src='data:image/jpeg;base64,'+data.preview;
+          preview=data.previewId;delete data.preview;
+        }
+        gather(data.events);
+        onUpdate({...data,tracks:trail(data)});
+        if(['disconnected','ended'].includes(data.status)){
+          await finish(data.problem||'interrupted');return;
+        }
+        await sleep(Math.max(10,95-(performance.now()-before)));
+      }
+    }catch(e){if(!closing)await finish('',e.name==='Error'?e.message:message('disconnection'));}
+  }
+  return {
+    async start({cameraKey}){
+      if(opening||closing)throw Error('A new monitor is required for each session.');
+      onUpdate({status:'starting',source:'rtsp',events:[],tracks:[]});
+      window.addEventListener('pagehide',abandon);
+      opening=json('/api/cameras/'+encodeURIComponent(cameraKey)+'/sessions',{method:'POST',body:''})
+        .then(data=>{uid=data.sessionId;if(abandoned)abandon();});
+      try{await opening;if(!closing)void loop();}
+      catch(e){if(!closing)await finish('',e.name==='Error'?e.message:message('disconnection'));}
+    },
+    stop(){return finish();}
+  };
+}

@@ -4,14 +4,14 @@ An auditable fall-monitoring cascade built around official RF-DETR, class-agnost
 tracking, temporal event confirmation, provider-agnostic semantic review, and application-owned
 alerts.
 
-## 多房间跌倒监测
+## 多房间实时跌倒监测
 
-在项目根目录运行 `.venv/bin/python -m app.workbench --port 19762`，然后访问
-[跌倒监测总览](http://127.0.0.1:19762/)。服务在服务器本机监听，远程访问采用 SSH 本地端口转发。
-[使用与部署说明](docs/monitoring_zh.md)介绍模型目录、区域管理、按点监测、告警核实、录像分析与数据保留。
+在项目根目录运行 `.venv/bin/python -m app.workbench --port 19762`，通过本机或 SSH 隧道访问[实时监测](http://127.0.0.1:19762/)。
 
-本分支支持多区域画面、按监测点隔离的推理会话、临时画面回查和浏览器内处置记录。
-双路验证采用两段短录像。现场多摄像头的持续性能和通知送达尚待验证。
+首页按区域管理本机摄像头与服务器预配置的 RTSP 设备。开始监测后，画面持续更新。系统先给出疑似提示，再将符合判定条件的告警列入待处置列表。录像和样例可从“录像复核”进入。详见[接入、计时与复核说明](docs/monitoring_zh.md)。
+
+测试覆盖单、双路 RTSP 受控输入、跨区告警和会话释放。原始输入取自开发集录像。系统未验证实体摄像头长期在线、现场网络质量和外部通知送达。
+
 原命令行与 Gradio 仍可使用。下方保留历史实验与运行环境说明。
 
 历史工程验收记录更新于 **2026-11-12**：格式、Ruff、严格类型检查和 232 项测试通过；

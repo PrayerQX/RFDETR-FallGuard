@@ -2,7 +2,9 @@
 // Persist configuration and human decisions, never image/video content or camera device IDs.
 const CFG = 'fallguard:zones:v1', ALERT = 'fallguard:incident:v1:', FILE='fallguard-monitor-v1';
 const states = ['open','acknowledged','closed','false_positive'];
-const knownSources=['sample','camera','file'];
+const knownSources=['camera','rtsp','file','sample'];
+const isLive=source=>source==='camera'||source==='rtsp';
+const cameraId=key=>typeof key==='string'&&/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(key);
 const active = s => ['starting','running','paused','stopping'].includes(s);
 const unhandled = item => ['open','acknowledged'].includes(item.state);
 const uid = () => Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join('');
@@ -16,17 +18,22 @@ const object = value => value && typeof value==='object' && !Array.isArray(value
 
 function validateConfig(c) {
   if(!object(c)||!Array.isArray(c.areas)||!Array.isArray(c.points)||c.areas.length>256||c.points.length>1024)throw Error('format');
-  const ids=new Set();
+  const ids=new Set(), cameras=new Set();
   const areas=c.areas.map(a=>{
     if(!object(a)||!safeKey(a.id)||!clean(a.name,40)||ids.has(a.id))throw Error('area');
     ids.add(a.id);return {id:a.id,name:clean(a.name,40)};
   });
   const points=c.points.map(p=>{
     if(!object(p)||!safeKey(p.id)||!clean(p.name,40)||ids.has(p.id)||!areas.some(a=>a.id===p.area)||
-       !['camera','file'].includes(p.source))throw Error('point');
-    ids.add(p.id);return {id:p.id,name:clean(p.name,40),area:p.area,source:p.source};
+       !['camera','rtsp','file'].includes(p.source))throw Error('point');
+    const row={id:p.id,name:clean(p.name,40),area:p.area,source:p.source};
+    if(p.source==='rtsp'){
+      if(!cameraId(p.cameraKey)||cameras.has(p.cameraKey))throw Error('camera');
+      cameras.add(p.cameraKey);row.cameraKey=p.cameraKey;
+    }
+    ids.add(p.id);return row;
   });
-  return {areas,points,boxes:c.boxes!==false,trails:c.trails!==false};
+  return {areas,points,masked:!!c.masked,boxes:c.boxes!==false,trails:c.trails!==false};
 }
 function readEvent(ev) {
   // The HTTP stream returns a list; archive replays and local backups use named roles.
@@ -40,7 +47,7 @@ function readEvent(ev) {
     confidence:positive(ev.confidence)<=1?positive(ev.confidence):null,decidedAt:clean(ev.decidedAt,50),
     reason:clean(ev.reason,3000),semantic:clean(ev.semantic,80),delivered:ev.delivered===true,
     parentId:idText(ev.parentId),duplicateOf:idText(ev.duplicateOf),possibleDuplicateOf:idText(ev.possibleDuplicateOf),alert:ev.alert===true,
-    eventId:idText(ev.eventId),modelReason:clean(ev.modelReason,3500),
+    receiptWaitMs:positive(ev.receiptWaitMs),eventId:idText(ev.eventId),modelReason:clean(ev.modelReason,3500),
     keyframes:object(core)&&Object.keys(core).length?{before:positive(core.before),during:positive(core.during),after:positive(core.after)}:null,
     overlapFrame:positive(ev.overlapFrame),overlapIou:positive(ev.overlapIou),
     contextFrames:Array.isArray(ev.contextFrames)?ev.contextFrames.filter(n=>positive(n)!==null).slice(0,2):[]
@@ -85,7 +92,9 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
   const attrs=(cmd,label)=>`data-mon="${cmd}" aria-label="${esc(label)}" title="${esc(label)}"`;
   const ctrl=(cmd,label,ic,more='')=>`<button ${attrs(cmd,label)} class="icon-btn" ${more}>${I(ic)}</button>`;
   const btn=(cmd,label,ic='',cls='btn',more='')=>`<button data-mon="${cmd}" class="${cls}" ${more}>${ic?I(ic,16):''}${label}</button>`;
-  const modeLabel=source=>({sample:t('样例回放','Sample'),camera:t('摄像头','Camera'),file:t('录像送检','Video feed')})[source];
+  const modeLabel=source=>({sample:t('样例回放','Sample'),camera:t('本机摄像头','Local camera'),rtsp:t('网络摄像头','Network camera'),file:t('录像测试','Video test')})[source]||'—';
+  const addLabel=()=>fileMode?t('添加测试点','Add test source'):t('接入摄像头','Connect camera');
+  const cameraList=()=>getServer()?.network_cameras||[];
   const fmtIndex=n=>positive(n)!==null?t('第 '+n+' 帧','Frame '+n):'—';
   const stamp=n=>dateValue(n)?new Date(n).toLocaleTimeString(t('zh-CN','en-GB'),{hour12:false}):'—';
   const sourceTag=source=>`<span class="kind-tag ${source}">${modeLabel(source)}</span>`;
@@ -111,7 +120,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
   const conf=x=>typeof x==='number'&&x>=0&&x<=1?Math.round(x*100)+'%':'—';
   const points=new Map();
   let config={areas:[],points:[],boxes:true,trails:true},incidents=[];
-  let haveStorage=true, page='', selectedArea='all', focus='', sample=false, userMode=false;
+  let haveStorage=true, page='', selectedArea='all', focus='', sample=false, fileMode=false;
   let recordsFilter='all',recordsSource='actual',recordsArea='all',recordsQuery='',recordPage=0;
   let queueTab='alerts',schedule=0,sampleAvailable=false,opening='',pinnedQueue=false;
   function storageProblem(){
@@ -144,12 +153,15 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
   load();
 
   const allNodes=()=>Array.from(points.values());
+  const cameraCount=()=>allNodes().filter(x=>isLive(x.p.source)&&active(x.status)).length;
+  const realTime=()=>!fileMode&&!sample;
+  const matchesMode=src=>sample?src==='sample':fileMode?src==='file':isLive(src);
   const liveCount=()=>allNodes().filter(x=>x.p.source!=='sample'&&active(x.status)).length;
   const anySample=()=>allNodes().some(x=>x.p.source==='sample'&&active(x.status));
   const areaName=p=>p.zone||config.areas.find(x=>x.id===p.area)?.name||t('未分区','Unassigned');
   const rowArea=row=>sampleKey(row.areaId)?sampleRows().find(x=>x.area===row.areaId)?.zone||row.areaName:row.areaName;
   const rowPoint=row=>sampleKey(row.pointId)?sampleRows().find(x=>x.id===row.pointId)?.name||row.pointName:row.pointName;
-  const inScope=p=>sample===(p.source==='sample')&&(selectedArea==='all'||selectedArea===p.area);
+  const inScope=p=>matchesMode(p.source)&&(selectedArea==='all'||selectedArea===p.area);
   const scoped=()=>allNodes().filter(st=>inScope(st.p));
   const scopeIncidents=()=>incidents.filter(row=>inScope({area:row.areaId,source:row.source}));
   const waiting=()=>scopeIncidents().filter(unhandled);
@@ -160,19 +172,20 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
   const pendingCount=()=>currentCandidates().filter(x=>x.ev.phase==='pending'&&active(x.st.status)).length;
   const availableSamples=()=>getServer()?.samples===true;
   function headerTags(){
-    const count=incidents.filter(x=>x.source!=='sample'&&unhandled(x)).length;
+    const count=incidents.filter(x=>isLive(x.source)&&unhandled(x)).length;
     if($('#nav-alerts')){
       $('#nav-alerts').hidden=!count;
       $('#nav-alerts').textContent=count>99?'99+':String(count);
     }
     if($('#nav-live')){
-      $('#nav-live').hidden=!liveCount();
-      $('#nav-live').title=t('正在运行的监测点','Monitoring sources')+' '+liveCount();
+      $('#nav-live').hidden=!cameraCount();
+      $('#nav-live').title=t('正在运行的监测点','Monitoring sources')+' '+cameraCount();
     }
   }
   root.innerHTML=`<div id="monitor-wall">
     <div class="mon-heading" id="wall-heading"></div>
     <div id="signal-note"></div>
+    <div id="other-alerts" role="alert" hidden></div>
     <div class="mon-toolbar" id="wall-filters"></div>
     <div class="wall-workspace">
       <div id="picture-wall"></div>
@@ -198,23 +211,25 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
       tile.innerHTML=`<div class="feed-top"></div>
        <div class="feed-view">
          <video muted playsinline disablepictureinpicture preload="none"></video>
+         <img class="network-view" alt="" hidden>
          <svg class="tracking" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"></svg>
          <div class="feed-status"></div><div class="feed-overlay"></div>
+         <span class="feed-health" hidden></span>
        </div>
        <div class="feed-bottom"><div class="feed-stats"></div><div class="feed-actions"></div></div>
        <div class="feed-error" role="alert" hidden></div>`;
       const video=tile.querySelector('video');
       video.muted=true;
       const st={p,tile,video,status:'idle',stats:{},events:[],seen:new Set(),tracks:[],paths:new Map(),
-        sessionId:'',token:0,agent:null,error:'',file:null,device:'',lastVisible:0,runAt:0,freezeTimer:0};
+        sessionId:'',noticed:new Map(),token:0,agent:null,error:'',file:null,device:'',lastVisible:0,runAt:0,freezeTimer:0};
       points.set(p.id,st);$('#picture-wall').append(tile);
     }
     for(const st of allNodes()){
       const {p,video}=st;
-      if(p.source==='sample'&&sampleAvailable&&st.status==='idle') {
+      if(sample&&p.source==='sample'&&sampleAvailable&&st.status==='idle') {
         const poster='/api/samples/'+p.sampleId+'/poster';
         if(video.getAttribute('poster')!==poster)video.setAttribute('poster',poster);
-      }else if(p.source!=='sample'||!sampleAvailable)video.removeAttribute('poster');
+      }else if(!sample||p.source!=='sample'||!sampleAvailable)video.removeAttribute('poster');
     }
   }
   function cardStatus(st){
@@ -231,6 +246,9 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     const tool=(key,label,ic,extra='')=>ctrl(key,label,ic,` data-id="${p.id}" ${extra}`);
     const command=(key,label,ic,cls='text-btn',more='')=>btn(key,label,ic,cls,` data-id="${p.id}" ${more}`);
     const focusOn=focus===p.id;
+    tile.dataset.input=p.source;
+    st.video.hidden=p.source==='rtsp';
+    tile.querySelector('.network-view').hidden=p.source!=='rtsp'||!playing;
     tile.classList.toggle('focused',focusOn);
     tile.querySelector('.feed-top').innerHTML=`<div class="point-title"><strong title="${esc(areaName(p))}">${esc(areaName(p))}</strong><span title="${esc(p.name)}">${esc(p.name)}</span></div>
       <div class="point-tools">${!isSample?tool('edit',t('编辑监测点','Edit source'),'pencil',playing?'disabled':''):''}
@@ -240,17 +258,17 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     let content='',controls='';
     if(!playing) {
       const isStopped=['stopped','ended','disconnected','error'].includes(status);
-      const title=isSample?isStopped?t('重新回放','Replay'):t('播放样例','Play sample'):p.source==='camera'?t('开启摄像头','Start camera'):
+      const title=isSample?isStopped?t('重新回放','Replay'):t('播放样例','Play sample'):isLive(p.source)?status==='disconnected'?t('重新连接','Reconnect'):t('开始监测','Start monitoring'):
         st.file?t('重新送检','Restart feed'):t('选择录像送检','Choose video');
-      const symbol=isSample?(isStopped?'repeat':'play'):p.source==='camera'?'video':'folder';
+      const symbol=isSample?(isStopped?'repeat':'play'):isLive(p.source)?'video':'folder';
       if(isSample&&sampleAvailable)content=command('start',title,symbol,'play-sample');
       else if(!isSample) {
-        content=`<div class="connect-prompt">${command('start',title,symbol,'btn compact')}<p>${p.source==='camera'?t('启动时需授权摄像头','Requires camera permission'):t('按播放进度采样研判','Sampled during playback')}</p></div>`;
+        content=`<div class="connect-prompt">${command('start',title,symbol,'btn compact')}<p>${p.source==='rtsp'?esc(cameraList().find(c=>c.id===p.cameraKey)?.label||t('请核对设备配置','Check device setup')):p.source==='camera'?t('启动时需授权摄像头','Requires camera permission'):t('按播放进度采样研判','Sampled during playback')}</p></div>`;
       }
       if(!isSample&&p.source==='file'&&st.file)controls=tool('replace',t('更换录像','Replace video'),'folder');
     } else {
-      if(status==='starting')content=`<div class="feed-loading"><span class="spin"></span>${isSample?t('读取回放','Loading sample'):t('正在接入','Connecting')}</div>`;
-      if(p.source!=='camera'&&['running','paused'].includes(status)){
+      if(status==='starting')content=`<div class="feed-loading"><span class="spin"></span>${isSample?t('读取回放','Loading sample'):isLive(p.source)?t('正在连接设备并准备模型','Connecting camera and loading models'):t('正在接入','Connecting')}</div>`;
+      if(!isLive(p.source)&&['running','paused'].includes(status)){
         controls+=tool(status==='running'?'pause':'resume',status==='running'?t('暂停','Pause'):t('继续','Resume'),status==='running'?'pause':'resume');
       }
       controls+=command('stop',t('停止','Stop'),'stop','text-btn stop-button',status==='stopping'?'disabled':'');
@@ -274,17 +292,31 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     }else if(positive(s.processed)!==null){
       text=t('已处理 '+s.processed+' 帧',s.processed+' processed');
       if(positive(s.fps)!==null)text+='   ·   '+Number(s.fps).toFixed(1)+' fps';
-      if(positive(s.lagMs)!==null)text+='   ·   '+t('延迟 ','Lag ')+(s.lagMs>=1000?(s.lagMs/1000).toFixed(1)+' s':Math.round(s.lagMs)+' ms');
-      if(positive(s.dropped)>0)text+='   ·   '+t('跳过 '+s.dropped+' 个采样时隙',s.dropped+' skipped slots');
+      if(positive(s.lagMs)!==null)text+='   ·   '+(p.source==='rtsp'?t('跟踪 ','Tracking '):t('往返 ','Round trip '))+(s.lagMs>=1000?(s.lagMs/1000).toFixed(1)+' s':Math.round(s.lagMs)+' ms');
+      if(positive(s.dropped)>0&&p.source!=='rtsp')text+='   ·   '+t('跳过 '+s.dropped+' 个采样时隙',s.dropped+' skipped slots');
     }else if(active(status))text=t('等待处理结果','Waiting for results');
-    else text=p.source==='camera'?t('待连接摄像头','Camera not connected'):st.file?st.file.name:t('未选择录像','No video selected');
+    else text=isLive(p.source)?t('待连接摄像头','Camera not connected'):st.file?st.file.name:t('未选择录像','No video selected');
     if(positive(s.sourceTime)!==null)text=fmtTime(s.sourceTime)+(text?'  ·  '+text:'');
+    const health=tile.querySelector('.feed-health');
+    let hint='';
+    if(status==='running'&&isLive(p.source)){
+      if(st.stale||s.inputAgeMs>1500)hint=t('画面未更新，请检查连接','No fresh frames');
+      else if(s.ageMs>600)hint=t('跟踪滞后','Tracking delayed');
+      else if(st.events.some(e=>e.phase==='pending')){
+        const ev=st.events.find(e=>e.phase==='pending'),observed=st.noticed.get(ev.id);
+        const seconds=observed?Math.max(0,Math.floor((performance.now()-observed.start)/1000)):0;
+        hint=t('疑似跌倒 · 正在研判','Possible fall · In review')+(seconds?' '+seconds+' s':'');
+      }
+      else if(s.reviewQueue>5)hint=t('等待研判 '+s.reviewQueue+' 帧',s.reviewQueue+' frames queued');
+    }
+    health.hidden=!hint;
+    if(health.textContent!==hint)health.textContent=hint;
     if(label.textContent!==text){label.textContent=text;label.title=text;}
   }
   function draw(st) {
     const svg=st.tile.querySelector('.tracking');
     const w=positive(st.stats.width)||st.video.videoWidth,h=positive(st.stats.height)||st.video.videoHeight;
-    if(!w||!h||st.tile.hidden||!['running','paused','ended'].includes(st.status)||(!config.boxes&&!config.trails)){
+    if(st.stale||!w||!h||st.tile.hidden||!['running','paused','ended'].includes(st.status)||(!config.boxes&&!config.trails)){
       svg.replaceChildren();return;
     }
     const factor=Math.max(1,w/Math.max(st.tile.clientWidth,245));
@@ -321,7 +353,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     const running=count('running'),paused=count('paused'),lost=count('disconnected')+count('error');
     const pending=pendingCount(),alerts=waiting().length;
     const modes=[
-      [running,sample?t('回放中','Playing'):t('运行中','Running'),'on'],
+      [running,sample?t('回放中','Playing'):fileMode?t('测试中','Testing'):t('监测中','Live'),'on'],
       [paused,statusLabel('paused'),'paused'],
       [lost,t('连接异常','Disconnected'),'lost']
     ].filter(([n])=>n);
@@ -347,24 +379,25 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
       const started=startable.some(st=>st.status!=='idle');
       extra+=btn('start-all',started?t('重新回放','Replay'):list.length>1?t('同步回放','Play both'):t('开始回放','Play sample'),started?'repeat':'play','btn compact primary');
     }
+    if(realTime()&&startable.filter(st=>st.p.source==='rtsp').length>1)
+      extra+=btn('start-network',t('启动网络监测','Start network cameras'),'play','btn compact primary');
     if(live.length)extra+=btn('stop-all',list.length>1?(selectedArea==='all'?t('全部停止','Stop all'):t('停止本区','Stop area')):t('停止','Stop'),'stop','btn compact');
     return extra;
   }
   function wallHeader(){
-    const hasDemo=sampleAvailable||anySample();
-    $('#wall-heading').innerHTML=`<div class="heading-main"><h1>${t('跌倒监测总览','Fall monitoring')}</h1>
+    const heading=sample?t('样例回放','Sample playback'):fileMode?t('录像送检测试','Recorded stream test'):t('多房间实时监测','Live room monitoring');
+    $('#wall-heading').innerHTML=`<div class="heading-main"><h1>${heading}</h1>
        <div class="stats-line">${statsHTML()}</div></div>
      <div class="buttons">
-       ${btn('manage',t('区域管理','Manage areas'),'layers','btn','aria-label="'+t('区域管理','Manage areas')+'" title="'+t('区域管理','Manage areas')+'"')}
-       ${btn('add',t('接入监测点','Add source'),'plus','btn primary')}
+       ${realTime()?'':btn('actual',t('返回实时监测','Back to monitoring'),'rooms','btn')}
+       ${sample?'':btn('manage',t('区域管理','Manage areas'),'layers','btn')}
+       ${sample?'':btn('add',addLabel(),'plus','btn primary')}
      </div>`;
+    $('#picture-wall').classList.toggle('masked',!!config.masked&&realTime());
     const areas=sample?sampleRows().map(p=>({id:p.area,name:p.zone})):config.areas;
     const choices=[{id:'all',name:t('全部区域','All areas')},...areas];
     $('#wall-filters').innerHTML=`<div class="wall-tabs">
-      ${hasDemo?`<div class="source-switch">
-        <button data-mon="actual" aria-pressed="${!sample}">${t('我的监测点','My sources')}</button>
-        <button data-mon="samples" aria-pressed="${sample}">${t('样例回放','Samples')}</button>
-      </div>`:''}
+      ${realTime()?'':`<span class="test-label">${t('非实时输入','Recorded input')}</span>`}
       <label class="area-select">${I('rooms',15)}
         <select id="area-filter" aria-label="${t('按区域查看','Filter by area')}">
         ${choices.map(c=>`<option value="${c.id}" ${selectedArea===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select>
@@ -372,16 +405,27 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     </div>
     <div class="wall-options">
       ${focus?btn('unfocus',t('多画面','Grid'),'rooms','text-btn'):''}
+      ${realTime()?btn('mask',t('模糊画面','Blur video'),'disconnect','overlay-toggle','aria-pressed="'+!!config.masked+'"'):''}
       ${btn('boxes',t('人体框','Boxes'),'target','overlay-toggle','aria-pressed="'+config.boxes+'"')}
       ${btn('trails',t('轨迹','Trails'),'trail','overlay-toggle','aria-pressed="'+config.trails+'"')}
       <div class="stream-actions">${controlsHTML()}</div>
     </div>`;
-    note();
+    note();otherAlerts();
+  }
+  function otherAlerts(){
+    const slot=$('#other-alerts');
+    const others=incidents.filter(row=>isLive(row.source)&&unhandled(row)&&(!realTime()||selectedArea!=='all'&&selectedArea!==row.areaId));
+    const first=others[0];
+    const markup=first?`${I('bell',17)}<span>${t('其他区域有 '+others.length+' 条待处置告警',others.length+' open alerts outside this view')} · ${esc(rowArea(first))} / ${esc(rowPoint(first))}</span>
+      ${btn('outside',t('查看告警','View alert'),'right','text-btn','data-key="'+first.key+'"')}`:'';
+    slot.hidden=!first;
+    if(slot.dataset.cache!==markup){slot.innerHTML=markup;slot.dataset.cache=markup;}
   }
   function note() {
     const notices=[];
     if(!haveStorage)notices.push(t('浏览器存储受限，请导出备份。','Browser storage unavailable. Export a backup.'));
-    if(sample&&liveCount())notices.push(t('实际监测仍在运行。','Monitoring is still active.'));
+    if(!realTime()&&cameraCount())notices.push(t('实时监测仍在运行。','Live monitoring is still active.'));
+    if(!sample&&getServer()?.camera_problem)notices.push(t('网络摄像头配置或解码组件异常，请检查服务端。','Check the camera catalog and decoder.'));
     if(!sample&&offline())notices.push(t('分析服务未连接。','Analysis service disconnected.'));
     if(!sample&&hasJob())notices.push(t('录像分析正在使用推理设备，请在任务结束后接入。','Finish the offline job before starting monitoring.'));
     if(!sample&&getServer()&&!getServer().ready)notices.push(t('服务器模型或设备尚未就绪。','The inference service is not ready.'));
@@ -400,13 +444,14 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     }
     grid.querySelector('.no-feeds')?.remove();
     if(!list.length) {
-      const restored=!!config.areas.length;
+      const hasArea=selectedArea!=='all';
+      const heading=fileMode?t('尚未添加录像测试点','No test sources'):hasArea?t('本区尚未接入摄像头','No cameras in this area'):t('接入第一台摄像头','Connect your first camera');
+      const desc=fileMode?t('在此按播放进度采样，测试结果单独保存。','Recorded input is sampled during playback and logged separately.'):
+        t('选择区域，连接本机或网络摄像头。启动后可同时查看各房间画面，按区域核实跌倒告警。','Choose an area and connect a local or network camera. Start monitoring to see live rooms and review alerts by area.');
       grid.insertAdjacentHTML('beforeend',`<div class="no-feeds surface">
-        ${I('rooms',35)}
-        <h2>${restored?t('当前区域暂无监测点','No sources in this area'):t('接入第一个监测点','Connect a monitoring source')}</h2>
-        <p>${t('选择房间，接入摄像头或按播放进度送检录像。','Choose an area and connect a camera or a recorded video feed.')}</p>
-        <div class="buttons">${btn('add',t('接入监测点','Add source'),'plus','btn primary')}
-          ${sampleAvailable?btn('samples',t('查看样例','View samples'),'play'):''}</div></div>`);
+        ${I(fileMode?'film':'video',34)}<h2>${heading}</h2><p>${desc}</p>
+        <div class="buttons">${btn('add',addLabel(),'plus','btn primary')}</div>
+        ${fileMode?'':`<span class="setup-note">${t('仅在启动后采集画面。刷新或离开页面会中断监测。','Capture starts on request. Refreshing or leaving this page interrupts monitoring.')}</span>`}</div>`);
     }
   }
   function queueHTML() {
@@ -443,7 +488,8 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
      </div>
      ${list?`<div class="queue-list">${list}</div>`:`<div class="empty-queue">${I(queueTab==='alerts'?'bell':'clock',27)}<h3>${emptyTitle}</h3><p>${emptyHint}</p></div>`}
      <div class="queue-foot">${sample?t('回放使用脱敏录像和存档研判，不运行模型。','Masked footage and archived decisions. No inference.'):
-       t('按采样帧研判。延迟为采样至结果返回的时间，负载较高时会跳过采样时隙。','Only sampled frames are assessed. Lag is measured from capture to response. Some sampling slots may be skipped.')}</div>`;
+       fileMode?t('按播放进度采样。记录仅用于录像测试。','Sampled during playback for testing only.'):
+       t('疑似跌倒先显示研判状态，判为跌倒后进入待处置。跟踪耗时或帧往返时间不含后续语义研判。','Possible falls appear during review. Fall decisions enter the open queue. Tracking and frame round trips exclude subsequent semantic review.')}</div>`;
   }
   function entryRow(row){
     const point=esc(rowPoint(row)),area=esc(rowArea(row)),time=fmtDate(row.at),second=stamp(row.at);
@@ -471,7 +517,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
   }
   function areaOptions() {
     const groups=new Map();
-    const accepts=source=>recordsSource==='all'||(recordsSource==='actual'?source!=='sample':source===recordsSource);
+    const accepts=source=>recordsSource==='all'||(recordsSource==='actual'?isLive(source):source===recordsSource);
     for(const row of incidents)if(accepts(row.source)&&!groups.has(row.areaId))groups.set(row.areaId,rowArea(row));
     if(recordsSource!=='sample')for(const area of config.areas)groups.set(area.id,area.name);
     if(accepts('sample'))for(const p of sampleRows())groups.set(p.area,p.zone);
@@ -481,7 +527,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
   function filtered() {
     const q=recordsQuery.toLocaleLowerCase().trim();
     return incidents.filter(row=>{
-      if(recordsSource==='actual'&&row.source==='sample'||!['actual','all'].includes(recordsSource)&&row.source!==recordsSource)return false;
+      if(recordsSource==='actual'&&!isLive(row.source)||!['actual','all'].includes(recordsSource)&&row.source!==recordsSource)return false;
       if(recordsFilter==='active'&&!unhandled(row)||!['all','active'].includes(recordsFilter)&&row.state!==recordsFilter)return false;
       if(recordsArea!=='all'&&row.areaId!==recordsArea)return false;
       return !q||[rowArea(row),rowPoint(row),row.event.track,row.event.id,row.sessionId,...row.actions.map(a=>a.note)].some(v=>v.toLocaleLowerCase().includes(q));
@@ -491,7 +537,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     return `<select id="${id}" aria-label="${label}">${list.map(([k,v])=>`<option value="${esc(k)}" ${value===k?'selected':''}>${esc(v)}</option>`).join('')}</select>`;
   }
   function drawLedger(){
-    const sourceOpts=[['actual',t('全部实际监测','All monitoring')],...knownSources.map(k=>[k,modeLabel(k)]),['all',t('包括样例','Include samples')]];
+    const sourceOpts=[['actual',t('实时监测','Live cameras')],...knownSources.map(k=>[k,modeLabel(k)]),['all',t('全部来源','All sources')]];
     const filterOpts=[['all',t('全部状态','All statuses')],['active',t('待处置','Open')],...states.map(k=>[k,eventState(k)])];
     $('#incident-log').innerHTML=`<div class="page-heading"><div><h1>${t('告警记录','Alert history')}</h1>
      <p>${t('按区域核查告警与处置过程。记录时间按本机时区显示。','Review alerts by room and status. Times use the browser time zone.')}</p></div>
@@ -516,7 +562,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     $('#incident-log [data-mon="save-log"]').disabled=!list.length;
   }
   function feedWarnings(st){
-    const row=incidents.find(x=>x.pointId===st.p.id&&unhandled(x));
+    const row=incidents.find(x=>x.source===st.p.source&&x.pointId===st.p.id&&unhandled(x));
     st.tile.dataset.hasAlert=String(!!row);
     st.tile.classList.toggle('active-error',['error','disconnected'].includes(st.status));
     const spot=st.tile.querySelector('.point-tools');
@@ -531,7 +577,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
       schedule=0;headerTags();
       if(page==='ledger'){drawFiltered();return;}
       if(page!=='monitor')return;
-      selectedRows().forEach(feedWarnings);
+      otherAlerts();selectedRows().forEach(feedWarnings);
       $('.stats-line').innerHTML=statsHTML();
       $('.stream-actions').innerHTML=controlsHTML();
       const markup=queueHTML();
@@ -542,7 +588,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
         if($('.queue-list'))$('.queue-list').scrollTop=scroll;
       }
       $('#recent-actions').innerHTML=recentHTML();
-    },100);
+    },24);
   }
   function redraw(){
     pool();
@@ -565,7 +611,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
   function refresh(){
     if(!offline()){
       sampleAvailable=availableSamples();
-      if(!userMode&&!config.points.length&&sampleAvailable)sample=true;
+
       if(!sampleAvailable&&!anySample()&&!scopeIncidents().length&&sample){sample=false;selectedArea='all';}
     }
     if(page==='monitor')redraw();
@@ -586,9 +632,9 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
       const row={key:uid(),at:Date.now(),areaId:st.p.area,pointId:st.p.id,source:st.p.source,
         areaName:areaName(st.p),pointName:st.p.name,sessionId:st.sessionId,event:ev,state:'open',actions:[],restored:false};
       incidents.unshift(row);saveIncident(row);
-      const label=(st.p.source==='sample'?t('样例告警','Sample alert'):t('发现告警','Alert'))+' · '+areaName(st.p)+' / '+st.p.name;
+      const label=(st.p.source==='sample'?t('样例告警','Sample alert'):st.p.source==='file'?t('录像测试告警','Test alert'):t('跌倒告警','Fall alert'))+' · '+areaName(st.p)+' / '+st.p.name;
       announce(label);
-      if(st.p.source!=='sample'||sample){
+      if(isLive(st.p.source)||matchesMode(st.p.source)){
         pinnedQueue=false;
         if(page==='monitor'&&inScope(st.p))queueTab='alerts';
         else toast(label,true);
@@ -606,10 +652,32 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
       x.phase!==prevEvents[i].phase||x.alert!==prevEvents[i].alert||idText(x.possibleDuplicateOf)!==prevEvents[i].possibleDuplicateOf));
     if(updateEvents){
       st.events=data.events.map(readEvent);
+      if(isLive(st.p.source)){
+        // This browser clock measures notification-to-notification wait only.
+        const now=performance.now();
+        for(const ev of st.events){
+          const mark=st.noticed.get(ev.id);
+          if(ev.phase==='pending'&&!mark)st.noticed.set(ev.id,{start:now});
+          if(ev.alert&&mark){
+            mark.end??=now;
+            ev.receiptWaitMs=Math.round(mark.end-mark.start);
+          }
+        }
+        const known=new Set(st.events.map(e=>e.id));
+        for(const id of st.noticed.keys())if(!known.has(id))st.noticed.delete(id);
+      }
       if(changed){logIncidents(st);if(!pinnedQueue&&!waiting().length&&pendingCount())queueTab='candidates';}
     }
-    for(const k of ['frameId','sourceTime','width','height','processed','fps','lagMs','dropped']){
+    for(const k of ['frameId','sourceTime','width','height','processed','fps','lagMs','dropped','reviewQueue','ageMs','inputAgeMs']){
       if(k in data)st.stats[k]=positive(data[k]);
+    }
+    if(isLive(st.p.source)){
+      clearTimeout(st.freezeTimer);
+      st.stale=false;
+      if(st.status==='running'){
+        const wait=Math.max(0,1500-(st.stats.inputAgeMs||0));
+        st.freezeTimer=setTimeout(()=>{st.stale=true;draw(st);updateStats(st);},wait);
+      }
     }
     if(prev!==st.status){
       if(st.status==='running'&&st.p.source==='camera'){
@@ -632,6 +700,10 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
       if(Math.max(liveCount(),s.streams||0)>=(s.stream_limit||4)){
         toast(t('当前已达到监测路数上限。','No monitoring slots are available.'),true);refreshStatus();return;
       }
+      if(p.source==='rtsp'&&(s.camera_problem||!cameraList().some(c=>c.id===p.cameraKey))){
+        toast(t('请在服务端配置此摄像头，再更新连接。','Configure the camera on the server, then update this connection.'),true);
+        editPoint(p.id);return;
+      }
       if(p.source==='file'&&!st.file){pickFile(st);return;}
       if(p.source==='camera'){
         const cameras=allNodes().filter(x=>x!==st&&x.p.source==='camera'&&active(x.status));
@@ -642,7 +714,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     }else if(!sampleAvailable)return;
     st.agent=null;
     const token=++st.token;
-    st.status='starting'; st.error='';st.events=[];st.seen.clear();
+    st.status='starting'; st.error='';st.stale=false;clearTimeout(st.freezeTimer);st.events=[];st.seen.clear();st.noticed.clear();
     st.runAt=Date.now();st.sessionId='';st.stats={};st.tracks=[];st.paths.clear();
     renderTile(st);updateFeeds();
     const fail=reason=>{
@@ -651,14 +723,15 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
       st.status='disconnected';st.tracks=[];renderTile(st);updateFeeds();
     };
     try {
-      const {createMonitor}=await import('./stream.js');
+      const {createMonitor,createNetworkMonitor}=await import('./stream.js');
       if(token!==st.token||st.status!=='starting')return;
-      st.agent=createMonitor({
+      st.agent=(p.source==='rtsp'?createNetworkMonitor:createMonitor)({
+        image:st.tile.querySelector('.network-view'),
         video:st.video,onFrames:(session,event,photos)=>{
           if(token===st.token)rememberPhotos(session,event,photos);
         },onUpdate:data=>{if(token===st.token)dataUpdate(st,data);},onError:fail
       });
-      await st.agent.start({source:p.source,file:st.file,deviceId:st.device,sampleId:p.sampleId,pointId:p.id});
+      await st.agent.start({source:p.source,cameraKey:p.cameraKey,file:st.file,deviceId:st.device,sampleId:p.sampleId,pointId:p.id});
     }catch(e){if(st.status!=='disconnected')fail(e.message);}
   }
   async function stop(st) {
@@ -669,7 +742,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     catch(e){st.error=clean(e.message,240);}
     if(st.agent!==agent)return;
     st.agent=null;st.token++;
-    st.status=st.error?'disconnected':'stopped';st.tracks=[];
+    clearTimeout(st.freezeTimer);st.stale=false;st.status=st.error?'disconnected':'stopped';st.tracks=[];
     st.video.pause();st.video.srcObject=null;st.video.removeAttribute('src');
     if(st.p.source==='sample')st.video.poster='/api/samples/'+st.p.sampleId+'/poster';
     st.video.load();renderTile(st);updateFeeds();if(st.p.source!=='sample')refreshStatus();
@@ -695,21 +768,21 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     st.file=file;
     start(st);
   }
-  function switchMode(demo){
+  function switchMode(demo,recorded=false){
     if(demo&&!sampleAvailable&&!anySample())return;
-    sample=demo;userMode=true;selectedArea='all';focus='';queueTab='alerts';pinnedQueue=false;redraw();
+    sample=demo;fileMode=recorded;selectedArea='all';focus='';queueTab='alerts';pinnedQueue=false;redraw();
   }
   function focusPoint(id) {
     const st=points.get(id);
     if(!st)return;
     if(!inScope(st.p)){
-      sample=st.p.source==='sample';userMode=true;selectedArea='all';
+      sample=st.p.source==='sample';fileMode=st.p.source==='file';selectedArea='all';
     }
     focus=focus===id?'':id;
     if(page!=='monitor')navigate('monitor');else redraw();
   }
   function selectRows() {
-    recordsSource=sample?'sample':'actual';recordsArea=selectedArea;recordsQuery='';recordPage=0;recordsFilter='all';
+    recordsSource=sample?'sample':fileMode?'file':'actual';recordsArea=selectedArea;recordsQuery='';recordPage=0;recordsFilter='all';
     navigate('ledger');
   }
   function download(name,value) {
@@ -756,11 +829,11 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
   const warning='<p id="mon-dialog-warning" hidden role="alert"></p>';
   function manage(){
     const areas=config.areas.map(a=>{
-      const list=config.points.filter(p=>p.area===a.id);
+      const all=config.points.filter(p=>p.area===a.id),list=all.filter(p=>matchesMode(p.source));
       return `<div class="area-item">
         <div class="area-name"><b>${esc(a.name)}</b><span>${t(list.length+' 个监测点',list.length+' sources')}</span>
           ${ctrl('rename',t('修改区域名称','Rename area'),'pencil','data-id="'+a.id+'"')}
-          ${ctrl('remove-area',list.length?t('请先移动或移除监测点','Move or remove sources first'):t('移除空区域','Remove empty area'),'trash','data-id="'+a.id+'" '+(list.length?'disabled':''))}
+          ${ctrl('remove-area',all.length?t('请先移动或移除监测点','Move or remove sources first'):t('移除空区域','Remove empty area'),'trash','data-id="'+a.id+'" '+(all.length?'disabled':''))}
         </div>
         ${list.map(p=>{
           const live=active(points.get(p.id)?.status);
@@ -770,7 +843,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
               btn('edit',t('编辑','Edit'),'pencil','text-btn','data-id="'+p.id+'"')}
            </div>`;
         }).join('')}
-        ${btn('add',t('接入监测点','Add source'),'plus','text-btn','data-area="'+a.id+'"')}
+        ${btn('add',addLabel(),'plus','text-btn','data-area="'+a.id+'"')}
       </div>`;
     }).join('');
     openModal(t('区域管理','Manage areas'),`<div class="zone-block">
@@ -795,7 +868,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     const existing=config.areas.find(a=>a.id===id);
     if(existing)existing.name=name;
     else config.areas.push({id:uid(),name});
-    saveConfig();switchMode(false);manage();
+    saveConfig();switchMode(false,fileMode);manage();
   }
   async function removeArea(id) {
     const area=config.areas.find(a=>a.id===id);
@@ -824,22 +897,25 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     const p=st?.p;
     const initArea=p?.area||areaId||(config.areas.some(a=>a.id===selectedArea)?selectedArea:config.areas[0]?.id)||'new';
     const options=[...config.areas.map(a=>[a.id,a.name]),['new',t('+ 新建区域','+ New area')]];
-    openModal(p?t('编辑监测点','Edit source'):t('接入监测点','Add source'),`<form id="source-form" data-id="${id||''}">
+    openModal(p?t('编辑监测点','Edit source'):addLabel(),`<form id="source-form" data-id="${id||''}">
       <label class="mon-field">${t('所属区域','Area')}${select('edit-zone',options,initArea,t('所属区域','Area'))}</label>
       <label class="mon-field" id="new-zone-row">${t('区域名称','Area name')}<input name="zone" maxlength="40" placeholder="${t('如一楼客厅','e.g. Living room')}"></label>
       <label class="mon-field">${t('监测点名称','Source name')}<input required maxlength="40" name="point" value="${esc(p?.name)}" placeholder="${t('如东侧机位','e.g. East camera')}"></label>
-      <fieldset class="mon-field"><legend>${t('接入方式','Input')}</legend><div class="mon-method">
-       ${['camera','file'].map(k=>`<label><input type="radio" name="method" value="${k}" ${(p?.source||'camera')===k?'checked':''}>${modeLabel(k)}</label>`).join('')}
+      <fieldset class="mon-field" ${fileMode?'hidden':''}><legend>${t('接入方式','Input')}</legend><div class="mon-method">
+       ${(fileMode?['file']:['camera','rtsp']).map(k=>`<label><input type="radio" name="method" value="${k}" ${(p?.source||(fileMode?'file':'camera'))===k?'checked':''}>${modeLabel(k)}</label>`).join('')}
       </div></fieldset>
       <label class="mon-field" id="camera-row">${t('当前浏览器的摄像头','Browser camera')}
         <select id="camera-select"><option value="">${t('默认摄像头','Default camera')}</option></select></label>
+      <label class="mon-field" id="network-row" hidden>${t('服务端设备','Server device')}
+        ${select('network-select',[[ '',t('请选择设备','Select camera') ],...cameraList().map(c=>[c.id,c.label])],p?.cameraKey||'',t('服务端设备','Server device'))}</label>
       <p id="source-hint" class="micro"></p>${warning}
       <div class="buttons end">${p?btn('remove-point',t('移除','Remove'),'trash','text-btn remove-source','type="button" data-id="'+p.id+'"'):''}
        ${btn('close-form',t('取消','Cancel'),'','btn','type="button"')}
-       <button class="btn primary" type="submit">${t('保存监测点','Save source')}</button>
+       ${fileMode?'':`<button class="btn" type="submit" value="save">${t('仅保存','Save only')}</button>`}
+       <button class="btn primary" type="submit" value="start">${fileMode?t('选择录像','Select video'):t('保存并开始监测','Save and start')}</button>
       </div>
     </form>`,'monitor-dialog');
-    sourceFields();listDevices(st?.device);
+    sourceFields();if(!fileMode)listDevices(st?.device);
     $(initArea==='new'?'#source-form [name=zone]':'#source-form [name=point]').focus();
   }
   function sourceFields() {
@@ -847,15 +923,25 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     const newArea=$('#edit-zone').value==='new',camera=form.elements.method.value==='camera';
     $('#new-zone-row').hidden=!newArea;
     form.elements.zone.required=newArea;
-    $('#camera-row').hidden=!camera;
-    $('#source-hint').textContent=camera?t('保存后需点击“开启摄像头”并授权，采样画面将发送到当前服务器。','Saving does not activate the camera. Start and authorize it to send sampled frames to the current server.'):
-      t('保存后选择录像。服务器按播放进度对采样画面执行推理，录像本身不写入配置。','Choose a video after saving. The server processes sampled frames during playback. The file is not stored in the setup.');
+    const net=form.elements.method.value==='rtsp';
+    const unavailable=net&&(!cameraList().length||!!getServer()?.camera_problem);
+    $('#camera-row').hidden=!camera;$('#network-row').hidden=!net||unavailable;
+    $('#network-select').required=net&&!unavailable;
+    form.querySelectorAll('[type=submit]').forEach(b=>b.disabled=unavailable);
+    $('#source-hint').textContent=camera?t('启动时浏览器会请求授权。采样画面发往当前服务器，停止后释放设备。','Allow access to start. Sampled frames go to the current server. Stopping releases the camera.'):
+      !net?t('仅用于录像测试。','Recorded input for testing only.'):
+      unavailable?t('服务端尚无可用设备。请先配置私有摄像头清单 artifacts/private/cameras.json 并重启服务。','No cameras available. Configure artifacts/private/cameras.json on the server and restart.'):
+        t('服务器直接接收 RTSP 视频流。切换区域时，各路监测持续运行。','The server receives RTSP directly. Switching areas keeps all cameras running.');
   }
-  function submitPoint(form) {
+  function submitPoint(form,run) {
     const p=config.points.find(x=>x.id===form.dataset.id);
     let area=$('#edit-zone').value;
     const name=clean(form.elements.point.value,40),source=form.elements.method.value, zone=clean(form.elements.zone.value,40);
-    const camera=$('#camera-select').value;
+    const camera=source==='camera'?$('#camera-select').value:'',key=$('#network-select').value;
+    if(source==='rtsp'){
+      if(!cameraList().some(c=>c.id===key)||!cameraId(key))return validation(t('请选择可用设备。','Select an available device.'));
+      if(config.points.some(x=>x.cameraKey===key&&x.id!==p?.id))return validation(t('该设备已分配给其他监测点。','Camera assigned to another source.'));
+    }
     if(!name)return validation(t('请填写监测点名称。','Enter a source name.'));
     if(area==='new'){
       if(!zone||config.areas.some(x=>x.name===zone))return validation(t('请填写未使用的区域名称。','Enter a unique area name.'));
@@ -866,16 +952,20 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     if(p){
       const st=points.get(id);
       if(active(st.status))return;
-      if(p.source!==source||st.device!==camera){
+      if(p.source!==source||st.device!==camera||source==='rtsp'&&p.cameraKey!==key){
         st.video.pause();st.video.srcObject=null;st.video.removeAttribute('src');st.video.load();
         st.file=null;st.events=[];st.stats={};st.status='idle';st.error='';st.tracks=[];
       }
-      Object.assign(p,{name,area,source});
+      Object.assign(p,{name,area,source});delete p.cameraKey;
     }else config.points.push({id,name,area,source});
-    saveConfig();closeModal();switchMode(false);
-    points.get(id).device=source==='camera'?camera:'';
-    points.get(id).tile.scrollIntoView({block:'nearest'});
-    toast(t('监测点已保存。选择画面中的启动按钮即可接入。','Source saved. Start it from the video wall.'));
+    if(source==='rtsp')config.points.find(x=>x.id===id).cameraKey=key;
+    saveConfig();closeModal();
+    if(selectedArea!=='all')selectedArea=area;
+    focus='';redraw();
+    const saved=points.get(id);saved.device=camera;
+    saved.tile.scrollIntoView({block:'nearest'});
+    if(run)start(saved);
+    else toast(t('已保存。点击“开始监测”接入摄像头。','Saved. Start monitoring to connect the camera.'));
   }
   async function removePoint(id) {
     const st=points.get(id);if(!st||active(st.status)||st.p.source==='sample')return;
@@ -937,10 +1027,11 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
   function evidence(e,origin,sessionId,imported=false) {
     const rows=[
       [t('轨迹','Track'),e.track||'—'],[t('语义判断','Semantic review'),qualityLabel(e.semantic||e.phase)],
-      [t('开始时间','Start time'),fmtTime(e.startTime)],[t('结束时间','End time'),fmtTime(e.endTime)],
+      [t('候选起点','Candidate start'),fmtTime(e.startTime)],[t('候选终点','Candidate end'),fmtTime(e.endTime)],
       [t('起始帧','Start frame'),e.startFrame??'—'],[t('截止帧','End frame'),e.endFrame??'—'],
       [t('模型置信度','Model confidence'),conf(e.confidence)],[t('通知送达','Notification delivery'),e.delivered?t('已记录','Recorded'):t('无送达记录','Not recorded')]
     ];
+    if(isLive(origin)&&positive(e.receiptWaitMs)!==null)rows.push([t('候选至告警','Review wait'),(e.receiptWaitMs/1000).toFixed(2)+' s']);
     if(e.keyframes)rows.push([t('核心帧','Core frames'),[e.keyframes.before,e.keyframes.during,e.keyframes.after].map(n=>n??'—').join(' / ')]);
     if(e.contextFrames.length)rows.push([t('场景帧','Context frames'),e.contextFrames.join(' / ')]);
     const notes=[];
@@ -949,6 +1040,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     if(e.readyFrame!==null&&origin==='sample')notes.push(t('回放至第 '+e.readyFrame+' 帧时，判定所需的画面已齐备。','All frames used by this archived decision are available by frame '+e.readyFrame+'.'));
     if(origin==='sample'&&e.reason)notes.push(e.reason);
     if(origin!=='sample'&&e.phase==='error')notes.push(t('语义复核未完成，请人工核实。','Semantic review incomplete. Manual review is required.'));
+    if(isLive(origin)&&positive(e.receiptWaitMs)!==null)notes.push(t('等待时间按本页首次收到候选和告警的时刻计算。','Wait is timed between first receipt of the candidate and the alert in this tab.'));
     if(origin!=='sample'&&e.alert)notes.push(t('语义研判为跌倒。请结合画面和现场情况核实。','Fall detected. Verify the frames and check the scene.'));
     if(origin!=='sample'&&e.possibleDuplicateOf&&e.overlapFrame!==null&&e.overlapIou!==null){
       notes.push(t('两条轨迹在第 '+e.overlapFrame+' 帧的人体框交并比为 '+e.overlapIou.toFixed(3)+'。','Box IoU at frame '+e.overlapFrame+': '+e.overlapIou.toFixed(3)+'.'));
@@ -956,8 +1048,8 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     const original=origin==='sample'?e.modelReason:e.reason;
     prunePhotos();
     const photos=origin==='sample'||!e.keyframes?'':(!imported&&shots.has(sessionId+'/'+e.id)
-      ?'<details class="monitor-photos"><summary>'+t('查看送检画面','View submitted frames')+I('down',15)+'</summary><div class="photo-keys"></div><figure></figure><p class="micro">'+t('显示本页缓存的送检全帧。计时及帧号按本次会话记录，导出时不含画面。','Submitted full frames from this tab. Frame numbers and times are session-relative. Images are excluded from exports.')+'</p></details>'
-      :'<p class="micro">'+t('本页没有该次送检的临时画面，记录保留帧号。','Temporary images for this session are unavailable. Frame references are retained.')+'</p>');
+      ?'<details class="monitor-photos"><summary>'+t('查看关键帧','View keyframes')+I('down',15)+'</summary><div class="photo-keys"></div><figure></figure><p class="micro">'+t('显示当前会话缓存的完整采样帧。计时及帧号按本次会话记录，导出时不含画面。','Submitted full frames from this tab. Frame numbers and times are session-relative. Images are excluded from exports.')+'</p></details>'
+      :'<p class="micro">'+t('本页没有该次事件的临时画面，记录保留帧号。','Temporary images for this session are unavailable. Frame references are retained.')+'</p>');
     if(e.phase==='pending')notes.push(t('研判尚未完成。','Review pending.'));
     return `${e.possibleDuplicateOf?`<p class="duplicate-note">${I('alert')}<span><b>${t('可能重复，请核实','Possible duplicate. Verify.')}</b>
           ${t('同一监测点的另一候选','Another candidate from the same source')} <code>${esc(e.possibleDuplicateOf)}</code> ${t('与此记录存在重叠。两项均独立保留。','overlaps this record. Both are retained independently.')}</span></p>`:''}
@@ -985,7 +1077,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     const row=incidents.find(x=>x.key===key);if(!row)return;
     const e=row.event,existing=points.get(row.pointId);
     const area=rowArea(row)+' · '+rowPoint(row);
-    const sampleNote=row.source==='sample'?t('样例回放记录，不属于实际监测告警。','Sample playback. This is not a monitoring alert.'):'';
+    const sampleNote=row.source==='file'?t('录像测试记录。','Recorded test.'):row.source==='sample'?t('样例回放记录，不属于实际监测告警。','Sample playback. This is not a monitoring alert.'):'';
     const actions=row.actions.map(item=>`<li><div>${eventTag(item.state)}<time>${esc(fmtDate(item.at))}</time></div>
       ${item.note?`<p>${esc(item.note)}</p>`:''}</li>`).join('');
     const update=(state,label,cls='btn')=>btn('disposition',label,'',cls,` data-key="${row.key}" data-next="${state}"`);
@@ -1027,8 +1119,16 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     const {mon:cmd,id,area,index,key,next}=el.dataset;
     const st=points.get(id);
     switch(cmd) {
-      case 'actual':switchMode(false);break;
-      case 'samples':switchMode(true);break;
+      case 'actual':switchMode(false);refreshStatus();break;
+      case 'samples':if(!sampleAvailable){toast(t('样例暂不可用。','Samples unavailable.'),true);break;}switchMode(true);navigate('monitor');break;
+      case 'files':switchMode(false,true);navigate('monitor');break;
+      case 'outside':{
+        const row=incidents.find(x=>x.key===key);if(!row)break;
+        sample=fileMode=false;selectedArea=config.areas.some(a=>a.id===row.areaId)?row.areaId:'all';
+        focus='';queueTab='alerts';pinnedQueue=false;redraw();inspect(key);break;
+      }
+      case 'mask':config.masked=!config.masked;saveConfig();redraw();break;
+      case 'start-network':selectedRows().filter(st=>st.p.source==='rtsp').forEach(start);break;
       case 'refresh':refreshStatus();break;
       case 'boxes':case 'trails':
         config[cmd]=!config[cmd];saveConfig();el.setAttribute('aria-pressed',String(config[cmd]));selectedRows().forEach(draw);break;
@@ -1070,7 +1170,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
   document.addEventListener('submit',e=>{
     if(!['area-form','source-form'].includes(e.target.id))return;
     e.preventDefault();
-    if(e.target.id==='area-form')submitArea(e.target);else submitPoint(e.target);
+    if(e.target.id==='area-form')submitArea(e.target);else submitPoint(e.target,e.submitter?.value==='start');
   });
   document.addEventListener('change',e=>{
     const el=e.target;
@@ -1098,5 +1198,5 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     }catch{/* Ignore incompatible data from another browser tab. */}
   });
   window.addEventListener('resize',()=>{if(page==='monitor')selectedRows().forEach(draw);});
-  return {render,refresh,liveCount,headerTags};
+  return {render,refresh,liveCount,cameraCount,headerTags,realTime,toLive:()=>{if(!realTime())switchMode(false);}};
 }
