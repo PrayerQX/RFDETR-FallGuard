@@ -1,3 +1,4 @@
+import {createMonitorUI} from './monitor.js';
 import {library, readJSON, parseReport, jobImages, sha256, basename} from './report.js';
 
 // Inline stroke icons share an optical grid. The logo and film-strip mark are original vectors.
@@ -45,7 +46,7 @@ const esc = val => String(val ?? '').replace(/[&<>"']/g, x=>escapes[x]);
 function storageRead(key) { try { return localStorage.getItem('fg:'+key); } catch { return null; } }
 function storageWrite(key,v) { try { localStorage.setItem('fg:'+key,v); } catch { /* optional */ } }
 const state = {
-  lang: storageRead('lang') === 'en' ? 'en' : 'zh', page:'desk', mode:'real', model:'small',
+  lang: storageRead('lang') === 'en' ? 'en' : 'zh', page:'monitor', mode:'real', model:'small',
   server:null, offline:false, checking:false, busy:false, job:null, error:'', progress:null,
   file:null, fileUrl:null, duration:0, playhead:0, playbackError:false, results:null,
   selected:0, record:null, library:[], saving:false, dbError:false, filtering:'all', query:'',
@@ -85,7 +86,7 @@ function toast(message, bad=false) {
 function announce(message){ $('#announcer').textContent = message; }
 function labels() {
   return {
-    desk:t('视频分析','Analyze'),library:t('报告库','Reports'),system:t('运行环境','System'),
+    monitor:t('监测总览','Monitor'),ledger:t('告警记录','Alerts'),desk:t('录像分析','Video analysis'),library:t('报告库','Reports'),system:t('运行环境','System'),
     import:t('导入报告','Import report'),save:t('保存到报告库','Save report'),
     new:t('新建分析','New analysis'),help:t('使用帮助','Help'),download:t('导出 JSON','Export JSON')
   };
@@ -112,7 +113,7 @@ function message(err) {
 const maxSize=()=>Number.isFinite(state.server?.max_upload_mb)?state.server.max_upload_mb:512;
 const ready=(model=state.model)=>state.server?.checkpoints?.[model]===true && state.server?.qwen===true && state.server?.ready===true;
 function available() {
-  return !state.busy && !state.matching && !state.server?.busy && !!state.server &&
+  return !state.busy && !state.matching && !state.server?.busy && !mon.liveCount() && !!state.server &&
     (state.mode==='mock' || (ready() && !!state.file && state.file.size<=maxSize()*1024*1024));
 }
 function header() {
@@ -123,9 +124,9 @@ function header() {
   document.documentElement.lang=t('zh-CN','en');
   document.title=(current==='desk'&&state.record?nameOf(state.record):a[current])+' · FallGuard';
   el.header.innerHTML=`<div class="top wrap">
-    <button class="brand" data-action="desk" aria-label="FallGuard"><img src="./icon.svg" width="34" height="34" alt="">FallGuard</button>
+    <button class="brand" data-action="monitor" aria-label="FallGuard"><img src="./icon.svg" width="34" height="34" alt="">FallGuard</button>
     <nav aria-label="${t('主导航','Main')}">
-    ${['desk','library','system'].map(id=>`<button data-action="${id}" ${id===current?'aria-current="page"':''}>${a[id]}${id==='desk'&&state.busy?spin:''}</button>`).join('')}
+    ${['monitor','ledger','desk','library','system'].map(id=>`<button data-action="${id}" ${id===current?'aria-current="page"':''}>${a[id]}${id==='desk'&&state.busy?spin:''}${id==='ledger'?'<span id="nav-alerts" hidden></span>':id==='monitor'?'<i id="nav-live" hidden></i>':''}</button>`).join('')}
     </nav>
     <div class="tools">
       <button class="connection ${color}" data-action="system" title="${a.system}"><i class="dot"></i>${top}</button>
@@ -133,7 +134,8 @@ function header() {
       ${iconBtn('help',a.help,'question')}
     </div>
   </div>`;
-  el.foot.innerHTML=`<div class="wrap bottom"><span>${icon('shield',15)}${t('完整片段离线处理，告警结果供人工复核。','Offline clip processing. Review alert decisions manually.')}</span>
+  mon.headerTags();
+  el.foot.innerHTML=`<div class="wrap bottom"><span>${icon('shield',15)}${['monitor','ledger'].includes(state.page)?t('告警由系统判定，请及时核实。处置记录仅保存在此浏览器。','Verify each alert. Dispositions are kept in this browser only.'):t('完整片段离线处理，告警结果供人工复核。','Offline clip processing. Review alert decisions manually.')}</span>
     <button data-action="help">${t('数据与隐私','Data & privacy')}</button></div>`;
 }
 function importButton(primary=false) {
@@ -179,6 +181,7 @@ function stageNote() {
   const s=state.server;
   if (state.error) return `<div class="note error" role="alert">${icon('alert',17)}<span>${esc(state.error)}</span></div>`;
   if (!s) return `<div class="note ${state.offline?'error':''}">${state.offline?icon('alert',17):spin}<span>${state.offline?message('noServer'):t('正在检查服务','Checking service')}</span><button class="text-btn" data-action="refresh">${t('刷新','Retry')}</button></div>`;
+  if(s.streams>0||mon.liveCount())return `<div class="note warning">${icon('alert',17)}<span>${t('请先停止监测，再提交录像分析。','Stop monitoring before starting video analysis.')}</span><button class="text-btn" data-action="monitor">${t('查看监测','Monitor')}</button></div>`;
   if (s.busy) return `<div class="note">${icon('clock')}<span>${t('服务正处理其他任务，请稍后刷新。','Another job is running. Refresh in a moment.')}</span><button class="text-btn" data-action="refresh">${t('刷新','Refresh')}</button></div>`;
   if (state.mode==='mock') return `<div class="note warning">${icon('alert',16)}<span>${t('模拟数据仅用于检查流程。','Simulated data for workflow testing only.')}</span></div>`;
   if (!ready()) return `<div class="note error">${icon('alert')}<span>${t('当前配置不可用。','Current configuration unavailable.')}</span><button class="text-btn" data-action="system">${t('检查环境','Check setup')}</button></div>`;
@@ -533,16 +536,25 @@ function bindPreview() {
 function paint(scroll=false, preserve=true) {
   if(preserve)preserveVideo();
   header();
-  el.body.innerHTML = state.page==='library'?libraryPage():state.page==='system'?systemPage():workspace();
-  bindPreview();
+  const monitoring=['monitor','ledger'].includes(state.page);
+  el.body.hidden=monitoring;
+  mon.render(state.page);
+  if(!monitoring) {
+    el.body.innerHTML = state.page==='library'?libraryPage():state.page==='system'?systemPage():workspace();
+    bindPreview();
+  } else {
+    $('#preview')?.pause();
+    el.body.replaceChildren();
+  }
   document.body.dataset.page=state.record&&state.page==='desk'?'result':state.page;
   if(scroll) {
     window.scrollTo(0,0);
-    el.body.focus({preventScroll:true});
+    (monitoring?$('#monitor'):el.body).focus({preventScroll:true});
   }
 }
 function refreshInfo() {
   header();
+  mon.refresh();
   if(state.page==='desk'&&!state.record&&$('#config')){
     $('#config').innerHTML=state.busy?progressCard():setup();
     const drop=$('#drop');
@@ -575,6 +587,9 @@ function openModal(title,html,style='',onClose) {
 }
 function help() {
   const tips=[
+    [t('多房间监测','Room monitoring'),t('在监测总览中添加区域和监测点。摄像头需要浏览器授权，录像可按原速送检。仅在启动后发送采样画面，画面在当前服务器上处理。服务负载较高时可能跳帧或延后。保持页面打开，离开浏览器前停止监测。','Create areas and sources from Monitor. Camera access requires permission. Camera or recorded video frames are sampled and processed on the connected server after you start. Frames may be skipped during high load. Keep this page open while monitoring.')],
+    [t('样例回放','Sample playback'),t('回放使用脱敏片段和已归档的分析结果。它不调用推理模型。样例与实际监测的告警记录分开保存。','Playback displays de-identified video with previously computed results. It runs no inference. Sample alerts are separate from monitoring alerts.')],
+    [t('告警处置','Handling alerts'),t('从告警队列核查轨迹、时间与研判依据。确认后可记录后续处理，也可将误报单独标记。复核和处置仅写入此浏览器，不触发外部通知。导出备份可保存区域配置与告警历史，不包含视频。','Review the track, timing and reasons. Acknowledge and close the incident or mark it a false alarm. Actions are local to this browser and send no notifications. Export a backup to keep areas and alert history without video.')],
     [t('离线分析','Offline analysis'),t('选择完整视频，或用摄像头录制一段无声视频。检查检测模型后开始分析。视频在连接的服务端逐帧处理，摄像头录制不提供持续实时监控。','Select a complete video or record a silent clip. Choose a detector, then run analysis. Clips are processed on the connected server, without live monitoring.')],
     [t('复核告警','Review decisions'),t('候选是待复核的片段。同一动作可能产生多个候选，系统会抑制重复告警。选中候选检查关键帧和模型原文。模型置信度不能代替实测准确率，告警决策也不保证通知送达。','A single motion may create several candidates. Select one to inspect its keyframes, duplicate handling and original explanation. Model confidence is not measured accuracy. An alert decision does not guarantee delivery.')],
     [t('导入与导出','Import and export'),t('导入不超过 5 MB 的 FallGuard JSON。报告在浏览器中解析，文件中的图像路径不会自动读取。原报告含 SHA-256 时，可重新关联原视频。下载的 JSON 保留原始决策，不包含浏览器的人工复核标记。','Open a FallGuard JSON file up to 5 MB. Imports are read in the browser, without loading embedded file paths. Relink the original video if the report includes its SHA-256. Export keeps the original decisions without local review marks.')],
@@ -824,7 +839,7 @@ function navigate(page) {
     return;
   }
   state.page=page;paint(true);
-  if(page==='system'||page==='desk'&&!state.busy&&!state.record)checkStatus();
+  if(page==='monitor'||page==='system'||page==='desk'&&!state.busy&&!state.record)checkStatus();
   if(page==='library')reloadLibrary();
 }
 function updateProgress(snapshot) {
@@ -984,7 +999,7 @@ async function capture() {
 function action(action,button) {
   const i=Number(button.dataset.index);
   switch(action) {
-    case 'desk':case 'library':case 'system':navigate(action);break;
+    case 'monitor':case 'ledger':case 'desk':case 'library':case 'system':navigate(action);break;
     case 'lang':
       state.lang=t('en','zh');storageWrite('lang',state.lang);paint();break;
     case 'help':help();break;
@@ -1066,6 +1081,7 @@ let dragTimer;
 for(const type of ['dragenter','dragover','drop']){
   document.addEventListener(type,e=>{
     if(!e.dataTransfer?.types?.includes('Files'))return;
+    if(['monitor','ledger'].includes(state.page)){e.preventDefault();return;}
     e.preventDefault();
     if(state.busy||state.matching||el.dlg.open)return;
     const zone=$('[data-drop]');
@@ -1084,7 +1100,7 @@ for(const type of ['dragenter','dragover','drop']){
   });
 }
 window.addEventListener('beforeunload',e=>{
-  if(state.busy||state.matching||(state.record&&!state.record.key&&state.job)){
+  if(mon.liveCount()||state.busy||state.matching||(state.record&&!state.record.key&&state.job)){
     e.preventDefault();e.returnValue=true;
   }
 });
@@ -1092,4 +1108,7 @@ window.addEventListener('pagehide',e=>{
   cameraStop?.();
   if(!e.persisted&&state.job&&!state.busy)fetch('/api/jobs/'+state.job,{method:'DELETE',keepalive:true}).catch(()=>{});
 });
+const mon=createMonitorUI({root:$('#monitor'),t,icon,esc,openModal,closeModal,confirmModal,toast,
+  getServer:()=>state.server,offline:()=>state.offline,hasJob:()=>state.busy,
+  refreshStatus:()=>checkStatus(),navigate,fmtTime,fmtDate,announce});
 paint();checkStatus(true);reloadLibrary();

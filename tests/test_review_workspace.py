@@ -123,3 +123,58 @@ def test_queue_cancel_expiry(web: Any, tmp_path: Path) -> None:
         assert not done.root.exists()
         assert not pool.busy()
         assert client.get("/api/jobs/" + done.uid).status_code == 404
+
+
+def test_overlap_is_a_review_hint_not_a_merge(web: Any) -> None:
+    live = importlib.import_module("app.live_monitor")
+    assert live.shared_area([0, 0, 10, 10], [0, 0, 10, 10]) == 1
+    assert live.shared_area([0, 0, 10, 10], [10, 0, 20, 10]) == 0
+    assert live.shared_area([0, 0, 10, 10], [0, 0, 10, 5]) == 0.5
+    first = {
+        "id": "a",
+        "track": 1,
+        "startFrame": 31,
+        "endFrame": 43,
+        "decidedAt": "2026-12-19T01:02:00Z",
+        "alert": True,
+    }
+    second = {
+        **first,
+        "id": "b",
+        "track": 2,
+        "startFrame": 34,
+        "endFrame": 67,
+        "decidedAt": "2026-12-19T01:02:02Z",
+    }
+    for overlaps in ({}, {(1, 2): [(32, 1.0)]}, {(1, 2): [(44, 1.0)]}, {(1, 3): [(34, 1.0)]}):
+        live.flag_overlaps([second, first], overlaps)
+        assert "possibleDuplicateOf" not in second
+    live.flag_overlaps([second, first], {(1, 2): [(34, 1.0)]})
+    assert second["possibleDuplicateOf"] == "a"
+    assert second["overlapFrame"] == 34
+    assert first["alert"] is True and second["alert"] is True
+
+
+def test_stream_guards(web: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        web, "capabilities", lambda: {"ready": False, "checkpoints": {"small": False}}
+    )
+    with client_for(web, tmp_path) as client:
+        assert client.get("/api/status").json()["streams"] == 0
+        assert client.get("/api/samples/unknown/video").status_code == 404
+        assert client.get("/api/samples/fall/unknown").status_code == 404
+        assert client.post("/api/streams?source=camera").status_code == 503
+        assert client.put("/api/streams/absent?at=0&frame=0", content=b"bad").status_code == 400
+        assert client.delete("/api/streams/absent").status_code == 404
+        monkeypatch.setattr(
+            web, "capabilities", lambda: {"ready": True, "checkpoints": {"small": True}}
+        )
+        assert client.post("/api/streams?source=unknown").status_code == 400
+        ws = client.app.state.workspace
+        ws.stream_count = web.LIMIT
+        assert client.post("/api/streams?source=file").status_code == 429
+        assert client.post("/api/jobs", data={"mode": "mock"}).status_code == 409
+        ws.stream_count = 0
+        pending = ws.reserve("mock", "small")
+        assert client.post("/api/streams?source=file").status_code == 409
+        ws.discard(pending.uid)
