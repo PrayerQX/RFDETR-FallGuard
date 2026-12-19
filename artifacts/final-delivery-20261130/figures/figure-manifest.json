@@ -1,0 +1,18 @@
+{
+  "kind": "PROVISIONAL_SCIENTIFIC_FIGURE",
+  "source": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\final-delivery-20261130\\tables\\video_results.csv",
+  "source_sha256": "a28cbaa3575c8f0177eaabdc838961dece554350449f352a54e7bbd9d382f0fe",
+  "scope": "signed S1-S3 76-video development comparison",
+  "transformations": [
+    "F1 proportion multiplied by 100",
+    "FP counts shown unchanged"
+  ],
+  "uncertainty": "No interval estimated; descriptive finite-sample values only",
+  "missing_data": "none in selected four-group rows",
+  "publisher_requirements": "not supplied; figure size is provisional",
+  "alt_text": "Two horizontal bar panels compare four stages on 76 signed development videos. Video F1 is 55.6%, 57.7%, 41.1%, and 88.2% from detection to full cascade; false-positive counts are 24, 22, 43, and 4.",
+  "outputs": {
+    "four-stage-video-comparison.pdf": "190ca346054949bc575f5b11139b6ea7d0e7c2d80ae802b115c14573bd65ddfb",
+    "four-stage-video-comparison.png": "1d3b99d37a12612eff2e08c71da0f33dd173b0c462079b18cdc05004ccaa059d"
+  }
+}

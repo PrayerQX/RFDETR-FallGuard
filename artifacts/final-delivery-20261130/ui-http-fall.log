@@ -1,0 +1,26 @@
+C:\Users\27250\Documents\RFDETR-FallGuard\.venv-1080ti\Lib\site-packages\rfdetr\detr.py:545: FutureWarning: The `RFDETRBase` was deprecated since v1.7.0. It will be removed in v2.0.0.
+  getattr(variant_obj, "__name__", symbol): variant_obj
+C:\Users\27250\Documents\RFDETR-FallGuard\.venv-1080ti\Lib\site-packages\rfdetr\detr.py:545: FutureWarning: The `RFDETRLargeDeprecated` was deprecated since v1.7.0. It will be removed in v2.0.0.
+  getattr(variant_obj, "__name__", symbol): variant_obj
+C:\Users\27250\Documents\RFDETR-FallGuard\.venv-1080ti\Lib\site-packages\rfdetr\detr.py:545: FutureWarning: The `RFDETRSegPreview` was deprecated since v1.7.0. It will be removed in v2.0.0.
+  getattr(variant_obj, "__name__", symbol): variant_obj
+[2026-11-30 15:37:12] [WARNING] rf-detr - Using a different number of positional encodings than DINOv2, which means we're not loading DINOv2 backbone weights. This is not a problem if finetuning a pretrained RF-DETR model.
+[2026-11-30 15:37:12] [WARNING] rf-detr - Using patch size 16 instead of 14, which means we're not loading DINOv2 backbone weights. This is not a problem if finetuning a pretrained RF-DETR model.
+[2026-11-30 15:37:13] [WARNING] rf-detr - load_pretrain_weights: checkpoint lacks args.num_queries / args.group_detr; falling back to flat slice. With group_detr=13 this may scramble per-group query structure if the checkpoint was trained with group_detr > 1.
+[2026-11-30 15:37:13] [WARNING] rf-detr - Model is not optimized for inference. Latency may be higher than expected. For full GPU throughput (e.g. ~8x on T4 via FP16 Tensor Cores), call model.inference(dtype=torch.float16).
+C:\Users\27250\Documents\RFDETR-FallGuard\src\fallguard\tracking\bytetrack_adapter.py:49: FutureWarning: The `ByteTrack` was deprecated since v0.28.0. It will be removed in v0.31.0.
+  self._tracker = sv.ByteTrack(
+[ERROR] `min_frames` is part of Qwen3VLVideoProcessorInitKwargs, but not documented. Make sure to add it to the docstring of the function in C:\Users\27250\Documents\RFDETR-FallGuard\.venv-1080ti\Lib\site-packages\transformers\models\qwen3_vl\video_processing_qwen3_vl.py.
+[ERROR] `max_frames` is part of Qwen3VLVideoProcessorInitKwargs, but not documented. Make sure to add it to the docstring of the function in C:\Users\27250\Documents\RFDETR-FallGuard\.venv-1080ti\Lib\site-packages\transformers\models\qwen3_vl\video_processing_qwen3_vl.py.
+
+Loading weights:   0%|          | 0/723 [00:00<?, ?it/s]
+Loading weights:   0%|          | 1/723 [00:00<06:00,  2.00it/s]
+Loading weights:  18%|����        | 133/723 [00:00<00:02, 293.47it/s]
+Loading weights:  29%|������       | 209/723 [00:00<00:01, 341.88it/s]
+Loading weights:  37%|��������      | 270/723 [00:00<00:01, 362.98it/s]
+Loading weights:  45%|����������     | 324/723 [00:01<00:01, 372.15it/s]
+Loading weights:  52%|������������    | 373/723 [00:01<00:00, 373.11it/s]
+Loading weights:  58%|������������    | 418/723 [00:01<00:00, 372.03it/s]
+Loading weights:  84%|������������������ | 607/723 [00:01<00:00, 737.12it/s]
+Loading weights: 100%|��������������������| 723/723 [00:01<00:00, 491.69it/s]
+Closing server running on port: 5042

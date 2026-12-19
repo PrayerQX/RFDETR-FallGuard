@@ -1,0 +1,177 @@
+{
+  "kind": "LOCAL_EVIDENCE_MANIFEST_FOR_DRAFT_DELIVERY",
+  "source_count": 21,
+  "machine_reconciled": true,
+  "human_manuscript_verification": "pending",
+  "sources": [
+    {
+      "evidence_id": "E01",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\event-acceptance-20261129\\label-amendment-s3-fall13-end81\\release-approved.json",
+      "sha256": "1db1850d7b0cf62b6720590d0b9ecb35bae4aba8569496e9d3332123ce49343f",
+      "machine_readable": true,
+      "human_verification": "pending"
+    },
+    {
+      "evidence_id": "E02",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\s4-readiness-20261129\\finalized-current-code\\amended-label-development-score.json",
+      "sha256": "4107f9d07b86628e5c5050da4d995754297b4a6692f35b9b044edc79a2b83fb2",
+      "machine_readable": true,
+      "human_verification": "pending"
+    },
+    {
+      "evidence_id": "E03",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\development-ablation-20261130\\video-score.json",
+      "sha256": "14a41d39ef50a706087d98c38365256e9fcbe9fdab0bef41922d76677151ed55",
+      "machine_readable": true,
+      "human_verification": "pending"
+    },
+    {
+      "evidence_id": "E04",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\qwen-gate-ablation-20261130\\score.json",
+      "sha256": "90af16bc112bfd8a8d35c4d5812daa21759953ab9ba27dbf6c51ae39ef248354",
+      "machine_readable": true,
+      "human_verification": "pending"
+    },
+    {
+      "evidence_id": "E05",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\nano-small-signed-20261130\\score.json",
+      "sha256": "df99106673e248179fe59b66eef49057817e8ef1df1c2e2d911c317664e835cb",
+      "machine_readable": true,
+      "human_verification": "pending"
+    },
+    {
+      "evidence_id": "E06",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\external-test-caucafall-v4-20261130\\finalized\\video-score.json",
+      "sha256": "6165dc84dacd38013c67d38930bdd3d1bdf7b0cde009531bbcf0efa270d2beb5",
+      "machine_readable": true,
+      "human_verification": "pending"
+    },
+    {
+      "evidence_id": "E07",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\external-test-caucafall-v4-20261130\\first-run\\online-report.json",
+      "sha256": "b4487f5875ac6d91cfff239b9244a9f86f08f9188d918c9c53547b9bad6407cb",
+      "machine_readable": true,
+      "human_verification": "pending"
+    },
+    {
+      "evidence_id": "E08",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\external-test-caucafall-v4-20261130\\human-review-import-summary.json",
+      "sha256": "9740c94bbd4e9b2e915797e666402cbef55f7f8cbf380ea995e0cec49138975f",
+      "machine_readable": true,
+      "human_verification": "pending"
+    },
+    {
+      "evidence_id": "E09",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\external-test-caucafall-v4-20261130\\human-review-clarification.json",
+      "sha256": "98588438fe331a7369dc96994ebbbc418f9bc440915dd26b35640e58b4cf3b8e",
+      "machine_readable": true,
+      "human_verification": "pending"
+    },
+    {
+      "evidence_id": "E10",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\final-delivery-20261130\\ui-http-fall\\report.json",
+      "sha256": "e6db0478812c6ae68cb343d0f80836735e5dc2393408f03c37fd38af56f69cfb",
+      "machine_readable": true,
+      "human_verification": "pending"
+    },
+    {
+      "evidence_id": "E11",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\final-delivery-20261130\\ui-http-nonfall\\report.json",
+      "sha256": "4b29e34bdd39696a9f2ad26a200dec709112c9acc192318c6338ba8d7fb911a6",
+      "machine_readable": true,
+      "human_verification": "pending"
+    },
+    {
+      "evidence_id": "E12",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\development-ablation-20261130\\full-76\\online-report.json",
+      "sha256": "747524c4e5025d234c45aff9109ce5197c1a9c80950f01fd271f9cc65c7774e7",
+      "machine_readable": true,
+      "human_verification": "pending"
+    },
+    {
+      "evidence_id": "E13",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\nano-small-signed-20261130\\full-76\\online-report.json",
+      "sha256": "d793286c4ee920761ac209a0ef80b6d50fbc368dae88f40051f33ce1ac29f8f8",
+      "machine_readable": true,
+      "human_verification": "pending"
+    },
+    {
+      "evidence_id": "E14",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\s4-readiness-20261129\\current-code-online-all\\online-report.json",
+      "sha256": "59a9d087dbc45629d96056a9c198585280700bb3b55b0a7ee7f5184c03de6d55",
+      "machine_readable": true,
+      "human_verification": "pending"
+    },
+    {
+      "evidence_id": "E15",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\s4-readiness-20261129\\freeze-current-development-pipeline.json",
+      "sha256": "44857464315632206ddc333327bd98ea9f90f08e6392c84bd03e4b0e92ad591f",
+      "machine_readable": true,
+      "human_verification": "pending"
+    },
+    {
+      "evidence_id": "E16",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\configs\\runtime\\1080ti-current-frozen.yaml",
+      "sha256": "8404ec28864f1bab9dfa1f5480068752806ccf1267a4e0d45c45b47990b6f104",
+      "machine_readable": false,
+      "human_verification": "pending"
+    },
+    {
+      "evidence_id": "E17",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\nano-small-signed-20261130\\subject-isolation-audit.md",
+      "sha256": "7e5d01a3ab2f013853661c51c6e98ac4a6ed5bf83ed53d78027c039f657252a5",
+      "machine_readable": false,
+      "human_verification": "pending"
+    },
+    {
+      "evidence_id": "E18",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\external-test-caucafall-v4-20261130\\false-positive-review.json",
+      "sha256": "5c46af89429627833c2bce9b45337c7093c0f7026ca4612193f9e898556dedb3",
+      "machine_readable": true,
+      "human_verification": "pending"
+    },
+    {
+      "evidence_id": "E19",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\s4-readiness-20261129\\s4-independence-audit.json",
+      "sha256": "9d03e4aaa2713b95254520eb269a6ee20aceb08d7c3a0a91b4c57ddeb715de1d",
+      "machine_readable": true,
+      "human_verification": "pending"
+    },
+    {
+      "evidence_id": "E20",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\s4-readiness-20261129\\caucafall-v4-overlap-audit.json",
+      "sha256": "0cb3c6052e220be56f0f491e77fd36fee6782da5c16e49407e46e481f91abd55",
+      "machine_readable": true,
+      "human_verification": "pending"
+    },
+    {
+      "evidence_id": "E21",
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\final-delivery-20261130\\ui-http-empty.json",
+      "sha256": "67ffcf3dd133ff2dcae202ec436aeec538c1392b385dbc96b68bd2bf6460ae3f",
+      "machine_readable": true,
+      "human_verification": "pending"
+    }
+  ],
+  "derived_tables": [
+    {
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\final-delivery-20261130\\tables\\video_results.csv",
+      "sha256": "a28cbaa3575c8f0177eaabdc838961dece554350449f352a54e7bbd9d382f0fe"
+    },
+    {
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\final-delivery-20261130\\tables\\event_results.csv",
+      "sha256": "9fb7a8b0481b35dc3c9b9672bb79545cbd1856590ce53b779cf3b24f04dfdc92"
+    },
+    {
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\final-delivery-20261130\\tables\\performance.csv",
+      "sha256": "cf955af8844b392412efe529466957f94bc8f885420110007d78a395fa6f7a8a"
+    },
+    {
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\final-delivery-20261130\\tables\\failure_cases.csv",
+      "sha256": "5352647272048b1314f8df4250194e15c7e459fa923b436891c480ea58ca0601"
+    },
+    {
+      "path": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\final-delivery-20261130\\claims.csv",
+      "sha256": "523775e692251ecc47384abc5d51b11e7a4e46ba0f50108eb41d30d750eb4272"
+    }
+  ]
+}

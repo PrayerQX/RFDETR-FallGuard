@@ -21,7 +21,8 @@ weights/
 checkpoints/
 runs/
 experiments/
-artifacts/
+artifacts/*
+!artifacts/final-delivery-20261130/
 uploads/
 keyframes/
 *.mp4

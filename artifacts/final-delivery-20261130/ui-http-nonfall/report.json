@@ -1,0 +1,20 @@
+{
+  "status": "passed",
+  "kind": "HTTP_REAL_MODEL",
+  "video_id": "subject-1/adl/01",
+  "expected_alert": false,
+  "source_sha256": "781f8a2ec152ba27c2d405b15af5f4a28f453c6e839b61ed3f4f5e2aa9a19aa4",
+  "config_sha256": "8404ec28864f1bab9dfa1f5480068752806ccf1267a4e0d45c45b47990b6f104",
+  "execution_fingerprint": "2b8af85ba18b5988249c636041b7b5444c56bee884b8aa47b2795420840b2f58",
+  "ui_source_sha256": "33e96de29d9a30710c9687837fa09a91d056a1add9887cf6d33ef815cfb18f25",
+  "formal_accuracy": false,
+  "frames": 245,
+  "gallery_images": 6,
+  "alert": false,
+  "events": 2,
+  "report_download_http": 200,
+  "result_json": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\gradio\\gradio-9f532cb587bc\\result.json",
+  "source_unchanged": true,
+  "wall_seconds": 36.438192300032824,
+  "device_sampled_peak_used_mib": 10879
+}

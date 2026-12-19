@@ -1,0 +1,10 @@
+﻿study,scope,unit,arm,videos,tp,fp,fn,tn,precision,recall,f1,specificity,coverage,evidence_id
+four_stage_development,"GMDCSA S1-S3 signed 76 (15 fall, 61 nonfall)",video,detector_only,76,15,24,0,37,0.38461538461538464,1.0,0.5555555555555556,0.6065573770491803,1.0,E03
+four_stage_development,"GMDCSA S1-S3 signed 76 (15 fall, 61 nonfall)",video,detector_tracking,76,15,22,0,39,0.40540540540540543,1.0,0.5769230769230769,0.639344262295082,1.0,E03
+four_stage_development,"GMDCSA S1-S3 signed 76 (15 fall, 61 nonfall)",video,temporal,76,15,43,0,18,0.25862068965517243,1.0,0.410958904109589,0.29508196721311475,1.0,E03
+four_stage_development,"GMDCSA S1-S3 signed 76 (15 fall, 61 nonfall)",video,full,76,15,4,0,57,0.7894736842105263,1.0,0.8823529411764706,0.9344262295081968,1.0,E03
+qwen_gate_complete_three_view_development,GMDCSA S1-S3 signed 76; same 90 eligible candidates,video,qwen_off,76,15,36,0,25,0.29411764705882354,1.0,0.45454545454545453,0.4098360655737705,1.0,E04
+qwen_gate_complete_three_view_development,GMDCSA S1-S3 signed 76; same 90 eligible candidates,video,qwen_on,76,15,2,0,59,0.8823529411764706,1.0,0.9375,0.9672131147540983,1.0,E04
+detector_variant_development,"GMDCSA S1-S3 signed 76 (15 fall, 61 nonfall)",video,small,76,15,4,0,57,0.7894736842105263,1.0,0.8823529411764706,0.9344262295081968,1.0,E05
+detector_variant_development,"GMDCSA S1-S3 signed 76 (15 fall, 61 nonfall)",video,nano,76,15,4,0,57,0.7894736842105263,1.0,0.8823529411764706,0.9344262295081968,1.0,E05
+preregistered_external_first_test,"CAUCAFall v4 100 (50 fall, 50 ADL)",video,frozen_small_full,100,50,15,0,35,0.7692307692307693,1.0,0.8695652173913043,0.7,1.0,"E06,E07"

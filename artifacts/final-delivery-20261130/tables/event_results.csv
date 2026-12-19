@@ -1,0 +1,2 @@
+﻿study,scope,unit,tp,fp,fn,precision,recall,f1,evidence_id
+signed_S1-S3_event_development,76 videos; 15 GT events; one-to-one same-person tIoU >= 0.30,event,14,5,1,0.7368421052631579,0.9333333333333333,0.8235294117647058,"E01,E02"

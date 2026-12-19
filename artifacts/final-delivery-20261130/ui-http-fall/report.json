@@ -1,0 +1,20 @@
+{
+  "status": "passed",
+  "kind": "HTTP_REAL_MODEL",
+  "video_id": "subject-1/fall/03",
+  "expected_alert": true,
+  "source_sha256": "b17c5217c0050c959c45f7ead8ce80fa1c459d62109f25ea72461ac729d5307c",
+  "config_sha256": "8404ec28864f1bab9dfa1f5480068752806ccf1267a4e0d45c45b47990b6f104",
+  "execution_fingerprint": "2b8af85ba18b5988249c636041b7b5444c56bee884b8aa47b2795420840b2f58",
+  "ui_source_sha256": "33e96de29d9a30710c9687837fa09a91d056a1add9887cf6d33ef815cfb18f25",
+  "formal_accuracy": false,
+  "frames": 176,
+  "gallery_images": 9,
+  "alert": true,
+  "events": 2,
+  "report_download_http": 200,
+  "result_json": "C:\\Users\\27250\\Documents\\RFDETR-FallGuard\\artifacts\\gradio\\gradio-08e89e318c3f\\result.json",
+  "source_unchanged": true,
+  "wall_seconds": 47.04063960001804,
+  "device_sampled_peak_used_mib": 10583
+}

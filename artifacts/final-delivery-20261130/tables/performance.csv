@@ -1,0 +1,5 @@
+﻿run,scope,frames,wall_seconds,fps,peak_device_used_mib,timing_rule,evidence_id
+detector_tracker_temporal_shared,signed 76,16108,507.1921462001046,31.759166857534193,1587,"one shared full-video pass, includes model load; no Qwen",E12
+small_full_cascade,signed 76 extracted from original 123 run,16108,2791.351744699932,5.770680828951421,10993,sum of per-video wall time; peak is from original 123-video run,"E05,E14"
+nano_full_cascade,signed 76,16108,1398.2195541991387,11.520365275699648,11007,sum of per-video wall time; differs from Small batch,"E05,E13"
+external_small_full_cascade,CAUCAFall v4 100,19877,5130.921330099984,3.873963119136864,10637,end-to-end offline video processing; includes Qwen,E07
