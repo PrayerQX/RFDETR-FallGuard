@@ -4,13 +4,19 @@ An auditable fall-monitoring cascade built around official RF-DETR, class-agnost
 tracking, temporal event confirmation, provider-agnostic semantic review, and application-owned
 alerts.
 
-> Current scope: audited Nano/Small posture fine-tuning, signed development comparisons,
-> a preregistered external video test, and an offline video demo. Checkpoints, datasets,
-> and generated reports stay outside Git. Subject-isolated generalization is not established.
+## 多房间跌倒监测
 
-当前工程验收记录更新于 **2026-11-12**：格式、Ruff、严格类型检查和 232 项测试通过；
+在项目根目录运行 `.venv/bin/python -m app.workbench --port 19762`，然后访问
+[跌倒监测总览](http://127.0.0.1:19762/)。服务在服务器本机监听，远程访问采用 SSH 本地端口转发。
+[使用与部署说明](docs/monitoring_zh.md)介绍模型目录、区域管理、按点监测、告警核实、录像分析与数据保留。
+
+本分支支持多区域画面、按监测点隔离的推理会话、临时画面回查和浏览器内处置记录。
+双路验证采用两段短录像。现场多摄像头的持续性能和通知送达尚待验证。
+原命令行与 Gradio 仍可使用。下方保留历史实验与运行环境说明。
+
+历史工程验收记录更新于 **2026-11-12**：格式、Ruff、严格类型检查和 232 项测试通过；
 123 段开发视频缓存回放及两个真实模型 HTTP 页面用例通过。源码快照、复现命令与验证边界见
-[工程验证记录](docs/engineering_validation_20261112.md)。这是当时的状态；当前已签标签、
+[工程验证记录](docs/engineering_validation_20261112.md)。实验记录中的签认范围、
 开发集对照、CAUCAFall 独立外部首测和冻结配置演示证据集中在
 [2026-11-30 交付包](artifacts/final-delivery-20261130/README.md)。
 
@@ -347,33 +353,34 @@ made without human-confirmed onset timestamps.
 
 This is the historical grouped-test gate. On 2026-11-29 the reviewer confirmed that S4 material
 had influenced tuning, so passing that gate would no longer make S4 an independent test. The
-[S4 independence audit](artifacts/s4-readiness-20261129/s4-independence-audit.json) supersedes
-the earlier unopened-S4 assumption; a new external source is required for an independent result.
+[evidence manifest](artifacts/final-delivery-20261130/evidence_manifest.json) lists the original
+audit path. The project uses a separate external source for the independent evaluation.
 
 On 2026-11-30, the frozen Small + ByteTrack + local Qwen pipeline completed a preregistered
 CAUCAFall v4 external video test: 100/100 AVI files processed, 50 TP, 15 FP, 0 FN, 35 TN,
 video-level F1 86.96% and specificity 70.00%. See the
-[test report](artifacts/external-test-caucafall-v4-20261130/结果说明与误报清单.md) and
+[archived false-positive list](artifacts/final-delivery-20261130/tables/failure_cases.csv) and
 [locked protocol](docs/external_test_protocol_locked_20261130.md). This video-level result is
 not comparable to the S1-S3 development event-level F1, and the first test configuration has
 not been tuned on CAUCAFall. The source-image overlap screen found no flagged near-duplicates;
 upstream provenance remains an acknowledged limit.
 
 The signed S1-S3 76-video development comparison on GTX 1080 Ti is recorded in the
-[four-group ablation report](artifacts/development-ablation-20261130/RESULTS.md).
+[archived video-level table](artifacts/final-delivery-20261130/tables/video_results.csv).
 Detector-only, detector + tracking, temporal, and full-cascade video-level F1 are
 55.56%, 57.69%, 41.10%, and 88.24%, respectively. These are development results;
 the full cascade's separate event-level F1 is 82.35%.
-The [fixed-candidate Qwen gate ablation](artifacts/qwen-gate-ablation-20261130/RESULTS.md)
+The [fixed-candidate Qwen comparison](artifacts/final-delivery-20261130/tables/video_results.csv)
 compares the same 90 complete three-view candidates on those 76 videos: video-level F1 is
 45.45% with the semantic gate bypassed and 93.75% with Qwen's final fall decision required.
 The 60 incomplete-view candidates are excluded from this paired comparison.
-The [signed Small/Nano comparison](artifacts/nano-small-signed-20261130/RESULTS.md)
+The [archived Small/Nano comparison](artifacts/final-delivery-20261130/tables/video_results.csv)
 ran both complete cascades on the same 76 development videos with the detector variant and
 checkpoint as the only configuration changes. Both achieved video-level F1 88.24%, with two
 different false-positive video decisions. Subject-stratified results are development diagnostics;
-the [subject-isolation audit](artifacts/nano-small-signed-20261130/subject-isolation-audit.md)
-documents why a retrospective leave-one-subject-out claim is unsupported.
+the [archive summary](artifacts/final-delivery-20261130/README.md) records the absence of an
+independent leave-one-subject-out evaluation. The original per-video records, full signed
+labels and the individual audit documents are not included in this source tree.
 
 Detection AP is delegated to official RF-DETR evaluation. Event matching is available through
 `fallguard.evaluation.event` and requires explicit temporal thresholds. The experiment profile
