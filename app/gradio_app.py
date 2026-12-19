@@ -845,9 +845,7 @@ def build_app(config_path: str = "configs/profiles/development.yaml") -> Any:
                             consent,
                             run,
                         ],
-                        # Gradio 6 still honors api_name=False (private endpoint);
-                        # its type stub only declares str | None.
-                        api_name=False,  # type: ignore[arg-type]
+                        api_visibility="private",
                     )
 
             with gr.Tab(initial["status_tab"]) as status_tab:
@@ -935,8 +933,7 @@ def build_app(config_path: str = "configs/profiles/development.yaml") -> Any:
                     load_imported_report,
                     inputs=[json_file, language],
                     outputs=[imported_state, imported_view, imported_raw],
-                    # Private endpoint; see the note on the preview listener above.
-                    api_name=False,  # type: ignore[arg-type]
+                    api_visibility="private",
                 )
 
         language.change(
