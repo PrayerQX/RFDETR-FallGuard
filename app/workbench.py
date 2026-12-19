@@ -373,6 +373,7 @@ def build_app(root: Path = Path("artifacts/workbench")) -> FastAPI:
             "samples": sample_ready(),
             "streams": workspace.stream_count,
             "stream_limit": LIMIT,
+            "camera_profile": hub.profile.name,
         }
 
     def submit(

@@ -298,3 +298,117 @@ def test_context_all_images_guard_can_use_capable_fallback(development_config, t
     completed = verifier.ready(buffer, 4.5, router, AlertManager(development_config.alert))
     assert len(completed) == 1 and not completed[0][1].should_alert
     assert completed[0][2].fallback_reason == "mock: provider cannot accept all required images"
+
+
+def build_joint(config, tmp_path):
+    from fallguard.pipeline import PipelineResult
+
+    buffer, event, _, router = build_fixture(config, tmp_path)
+    config.semantic = router.config.model_copy(
+        update={
+            "five_view_confirmation_enabled": True,
+            "incomplete_context_confirmation_enabled": True,
+        }
+    )
+    config.alert.require_complete_views_for_alert = True
+    config.alert.alert_on_semantic_fall = True
+    config.privacy.retain_full_frames = True
+    pipe = build_pipeline(
+        config,
+        with_real_frontend=False,
+        keyframe_output_dir=tmp_path,
+        scene_after_seconds=0.35,
+        joint_complete_views=True,
+    )
+    pipe.frame_buffer = buffer
+    pipe.event_manager._events[event.event_id] = event
+    calls = []
+    service = pipe.semantic_router.providers["mock"]
+    service.decision = "fall"
+    old = service.review
+
+    def observe(request):
+        calls.append(request)
+        return old(request)
+
+    service.review = observe
+    return pipe, event, PipelineResult(), calls
+
+
+def test_complete_joint_review_one_call_in_time_order(development_config, tmp_path):
+    pipe, event, result, calls = build_joint(development_config, tmp_path)
+    pipe._review_event(event, 3.0, result)
+    assert not result.alerts and not calls and not result.semantic_assessments
+    for i in range(31, 34):
+        add_frame(pipe.frame_buffer, i)
+        pipe._complete_five_view(i / 10, result)
+    assert not calls
+    add_frame(pipe.frame_buffer, 34)
+    pipe._complete_five_view(3.4, result)
+    assert len(calls) == 1 and calls[0].require_all_images
+    assert len(calls[0].image_refs) == 5
+    times = json.loads(calls[0].text_context)["image_timestamps_seconds"]
+    assert times[:4] == [0.5, 2, 2.5, 3] and 3.3 <= times[4] <= 3.4
+    assert "three_view_decision" not in event.metadata
+    assert len(result.alerts) == 1 and result.alerts[0].should_alert
+    pipe._complete_five_view(4.0, result, force=True)
+    assert len(result.alerts) == len(calls) == 1
+
+
+def test_joint_at_end_only_uses_available_images(development_config, tmp_path):
+    pipe, event, result, calls = build_joint(development_config, tmp_path)
+    pipe._review_event(event, 3.0, result)
+    pipe._complete_five_view(3.0, result, force=True)
+    assert len(calls) == 1 and len(calls[0].image_refs) == 3
+    assert len(result.alerts) == 1 and result.alerts[0].should_alert
+    assert event.metadata["five_view_status"] == "fallback_no_after_context"
+    assert not pipe._five_view.pending
+
+
+def test_joint_uses_core_only_when_no_earlier_scene(development_config, tmp_path):
+    pipe, event, result, calls = build_joint(development_config, tmp_path)
+    while pipe.frame_buffer._frames[0].metadata.frame_id < 20:
+        pipe.frame_buffer._frames.popleft()
+    pipe._review_event(event, 3.0, result)
+    assert len(calls) == 1 and len(calls[0].image_refs) == 3
+    assert event.metadata["five_view_status"] == "fallback_no_before_context"
+    assert len(result.alerts) == 1 and result.alerts[0].should_alert
+
+
+@pytest.mark.parametrize("prior", ["fall", "not_fall", "uncertain"])
+def test_joint_incomplete_pair_retains_both_gates(development_config, tmp_path, prior):
+    pipe, event, result, calls = build_joint(development_config, tmp_path)
+    event.keyframes = event.keyframes[1:]
+    pipe.semantic_router.providers["mock"].decision = prior
+    pipe._review_event(event, 3.0, result)
+    assert len(calls) == 1 and len(calls[0].image_refs) == 2
+    assert not any(d.should_alert for d in result.alerts)
+    add_frame(pipe.frame_buffer, 34)
+    pipe._complete_five_view(3.4, result)
+    assert len(result.alerts) == 1
+    assert result.alerts[0].should_alert == (prior == "fall")
+    assert [len(c.image_refs) for c in calls] == ([2, 4] if prior == "fall" else [2])
+    if prior == "fall":
+        assert calls[1].require_all_images
+
+
+def test_joint_no_success_never_promotes_an_alarm(development_config, tmp_path):
+    pipe, event, result, _calls = build_joint(development_config, tmp_path)
+
+    def fail(request):
+        raise ProviderUnavailableError("offline")
+
+    pipe.semantic_router.providers["mock"].review = fail
+    pipe._review_event(event, 3, result)
+    add_frame(pipe.frame_buffer, 34)
+    pipe._complete_five_view(3.4, result)
+    assert len(result.alerts) == 1 and not result.alerts[0].should_alert
+    assert not result.semantic_assessments
+    assert event.metadata["five_view_status"] == "fallback_provider_error"
+    assert "manual review" in result.alerts[0].reasons[-1]
+
+
+@pytest.mark.parametrize("offset", [float("nan"), float("inf"), 0, -1.0])
+def test_reject_invalid_confirmation_offset(tmp_path, offset):
+    with pytest.raises(ValueError, match="positive future interval"):
+        FiveViewConfirmation(tmp_path, after_seconds=offset)

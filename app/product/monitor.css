@@ -426,8 +426,20 @@ p.event-explain,.event-reference p,.actions-list p{font-size:13px}
 .feed-status{pointer-events:none}
 .feed-stats{font-variant-numeric:tabular-nums}
 .feed-status .kind-tag.rtsp{color:#fff}
+.outside-notices{position:sticky;top:0;z-index:5}
 #other-alerts{display:flex;align-items:center;gap:9px;line-height:1.5;color:#8a3527;background:#fff1ea;padding:8px 14px;border-left:3px solid var(--rust);margin:0 0 16px;font-size:14px;overflow-wrap:anywhere}
 #other-alerts .text-btn{margin-left:auto;flex:none;color:var(--rust)}
+#other-alerts:has(+ #other-reviews:not([hidden])){margin-bottom:6px}
+#other-reviews{display:flex;align-items:baseline;gap:5px 20px;background:var(--gold);color:#77501a;border-left:3px solid #be842d;margin-bottom:16px;padding:5px 14px;font-size:14px}
+.review-caption,.review-links button,.review-links strong{display:flex;align-items:center;gap:7px}
+.review-caption{font-weight:600;flex:none;line-height:1.6}
+.review-links{min-width:0;flex:1;overflow:auto;max-height:min(25vh,170px)}
+.review-links button{width:100%;justify-content:space-between;text-align:left;min-height:36px;gap:12px;color:inherit}
+.review-links button+button{border-top:1px solid #ead8af}
+.review-links button span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.review-links strong{font-size:13px;gap:4px;flex:none}
+.review-links button:hover strong{text-decoration:underline;text-underline-offset:4px}
+.review-links button:focus-visible{outline-offset:-2px}
 .no-feeds p{max-width:32em;margin-inline:auto}
 .no-feeds .setup-note{margin-top:22px;font-size:12px;color:var(--muted);line-height:1.65}
 .review-tools{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px;padding:20px 24px;margin-top:22px}
@@ -438,6 +450,9 @@ p.event-explain,.event-reference p,.actions-list p{font-size:13px}
 @media(max-width:650px){
   .review-tools{padding:15px}
   #other-alerts{font-size:12px}
+  #other-reviews{display:block;font-size:13px;padding:9px 11px 4px}
+  .review-links button{min-height:40px}
+  .review-links strong{font-size:12px}
   .heading-main{flex-wrap:wrap}
   .mon-method{display:flex;flex-wrap:wrap}
   #source-form .buttons{flex-wrap:wrap;gap:7px}
@@ -446,4 +461,8 @@ p.event-explain,.event-reference p,.actions-list p{font-size:13px}
 }
 @media(max-width:399px){
   .wall-options .overlay-toggle{font-size:11px;padding-inline:6px;gap:4px}
+}
+@media(max-width:540px){
+  html:lang(en) .mon-heading .buttons{position:static}
+  html:lang(en) .mon-heading .buttons .btn:first-child{font-size:12px;gap:5px}
 }

@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from fallguard.alert import AlertManager
+from fallguard.alert import AlertManager, has_complete_views
 from fallguard.detection.base import Detector
 from fallguard.events.cross_track import identity_switch_at_onset
 from fallguard.events.fall_end import FallEndEstimator
@@ -71,6 +71,8 @@ class FallGuardPipeline:
         cloud_image_consent: bool = False,
         ablation_mode: AblationMode = "full",
         timing: TimingCollector | None = None,
+        scene_after_seconds: float = 1.5,
+        joint_complete_views: bool = False,
     ) -> None:
         self.detector = detector
         self.tracker = tracker
@@ -108,7 +110,10 @@ class FallGuardPipeline:
             if frame_buffer.event_config.motion_recheck_enabled and ablation_mode == "full"
             else None
         )
+        self._joint_complete_views = joint_complete_views
         self._five_view = None
+        if joint_complete_views and not semantic_router.config.five_view_confirmation_enabled:
+            raise ValueError("Joint review requires scene confirmation")
         if semantic_router.config.incomplete_context_confirmation_enabled and (
             not semantic_router.config.five_view_confirmation_enabled
             or not alert_manager.config.require_complete_views_for_alert
@@ -126,6 +131,7 @@ class FallGuardPipeline:
             self._five_view = FiveViewConfirmation(
                 self.keyframe_output_dir,
                 allow_incomplete=semantic_router.config.incomplete_context_confirmation_enabled,
+                after_seconds=scene_after_seconds,
             )
 
     def process_frame(self, image_bgr: np.ndarray, metadata: FrameMetadata) -> PipelineResult:
@@ -307,6 +313,25 @@ class FallGuardPipeline:
             self._reviewed_event_ids.add(event.event_id)
 
     def _review_event(self, event: FallEvent, now_seconds: float, result: PipelineResult) -> None:
+        # A complete trajectory can be reviewed with its two scene frames in one call.
+        # When an image is missing, keep the original preliminary vote and evidence gates.
+        if (
+            self._joint_complete_views
+            and self._five_view is not None
+            and has_complete_views(event)
+            and self._five_view.schedule(
+                event, None, self.frame_buffer, state=self._event_state(event)
+            )
+        ):
+            self.timing.record(
+                "event_trigger_video_time", max(0.0, now_seconds - event.start_time) * 1000.0
+            )
+            return
+        self._review_core(event, now_seconds, result)
+
+    def _review_core(
+        self, event: FallEvent, now_seconds: float, result: PipelineResult, *, final: bool = False
+    ) -> None:
         request = SemanticReviewRequest(
             event=event,
             text_context=self._event_context(event),
@@ -345,7 +370,11 @@ class FallGuardPipeline:
                 and self.alert_manager.config.alert_on_semantic_fall
                 and sum(bool(f.person_crop or f.full_frame) for f in event.keyframes) == 2
             )
-            if self._five_view is not None and (alert.should_alert or incomplete_candidate):
+            if (
+                not final
+                and self._five_view is not None
+                and (alert.should_alert or incomplete_candidate)
+            ):
                 if semantic is not None:
                     event.metadata["three_view_decision"] = semantic.decision
                     if semantic.confidence is not None:
@@ -388,6 +417,10 @@ class FallGuardPipeline:
                 )
             event = current_event
             result.events.append(event)
+            if alert is None:
+                # Stream ended just after the final crop. Review the actual three images once.
+                self._review_core(event, now_seconds, result, final=True)
+                continue
             self._append_alert(event, alert, result)
             self.timing.record(
                 "five_view_confirmation_video_time",

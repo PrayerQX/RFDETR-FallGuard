@@ -169,7 +169,11 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
   function currentCandidates() {
     return scoped().flatMap(st=>st.events.map(ev=>({st,ev})));
   }
-  const pendingCount=()=>currentCandidates().filter(x=>x.ev.phase==='pending'&&active(x.st.status)).length;
+  const pending=(st,ev)=>ev.phase==='pending'&&!ev.alert&&!st.seen.has(ev.id)&&
+    (isLive(st.p.source)?st.status==='running'&&!st.stale&&!!ev.id:active(st.status));
+  const pendingCount=()=>currentCandidates().filter(({st,ev})=>pending(st,ev)).length;
+  const outsideReview=st=>isLive(st.p.source)&&(!inScope(st.p)||focus&&focus!==st.p.id)&&
+    st.events.some(ev=>pending(st,ev));
   const availableSamples=()=>getServer()?.samples===true;
   function headerTags(){
     const count=incidents.filter(x=>isLive(x.source)&&unhandled(x)).length;
@@ -185,7 +189,10 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
   root.innerHTML=`<div id="monitor-wall">
     <div class="mon-heading" id="wall-heading"></div>
     <div id="signal-note"></div>
-    <div id="other-alerts" role="alert" hidden></div>
+    <div class="outside-notices">
+      <div id="other-alerts" role="alert" hidden></div>
+      <div id="other-reviews" role="status" aria-live="polite" hidden></div>
+    </div>
     <div class="mon-toolbar" id="wall-filters"></div>
     <div class="wall-workspace">
       <div id="picture-wall"></div>
@@ -300,13 +307,15 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     const health=tile.querySelector('.feed-health');
     let hint='';
     if(status==='running'&&isLive(p.source)){
-      if(st.stale||s.inputAgeMs>1500)hint=t('画面未更新，请检查连接','No fresh frames');
-      else if(s.ageMs>600)hint=t('跟踪滞后','Tracking delayed');
-      else if(st.events.some(e=>e.phase==='pending')){
-        const ev=st.events.find(e=>e.phase==='pending'),observed=st.noticed.get(ev.id);
+      const ev=st.events.find(e=>pending(st,e));
+      if(st.stale)hint=t('画面未更新，请检查连接','No fresh frames');
+      else if(ev){
+        const observed=st.noticed.get(ev.id);
         const seconds=observed?Math.max(0,Math.floor((performance.now()-observed.start)/1000)):0;
         hint=t('疑似跌倒 · 正在研判','Possible fall · In review')+(seconds?' '+seconds+' s':'');
+        if(s.ageMs>600)hint+=t(' · 跟踪滞后',' · Tracking delayed');
       }
+      else if(s.ageMs>600)hint=t('跟踪滞后','Tracking delayed');
       else if(s.reviewQueue>5)hint=t('等待研判 '+s.reviewQueue+' 帧',s.reviewQueue+' frames queued');
     }
     health.hidden=!hint;
@@ -414,12 +423,26 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
   }
   function otherAlerts(){
     const slot=$('#other-alerts');
-    const others=incidents.filter(row=>isLive(row.source)&&unhandled(row)&&(!realTime()||selectedArea!=='all'&&selectedArea!==row.areaId));
+    const others=incidents.filter(row=>isLive(row.source)&&unhandled(row)&&
+      (!realTime()||selectedArea!=='all'&&selectedArea!==row.areaId||focus&&focus!==row.pointId));
     const first=others[0];
-    const markup=first?`${I('bell',17)}<span>${t('其他区域有 '+others.length+' 条待处置告警',others.length+' open alerts outside this view')} · ${esc(rowArea(first))} / ${esc(rowPoint(first))}</span>
+    const scope=!realTime()?'实时监测':focus&&others.some(row=>selectedArea==='all'||selectedArea===row.areaId)?'当前画面外':'其他区域';
+    const summary=t(scope+'有 '+others.length+' 条待处置告警',others.length+(others.length===1?' open alert':' open alerts')+' outside this view');
+    const markup=first?`${I('bell',17)}<span>${summary} · ${esc(rowArea(first))} / ${esc(rowPoint(first))}</span>
       ${btn('outside',t('查看告警','View alert'),'right','text-btn','data-key="'+first.key+'"')}`:'';
     slot.hidden=!first;
     if(slot.dataset.cache!==markup){slot.innerHTML=markup;slot.dataset.cache=markup;}
+    // A review is transient. Link once per hidden live feed, never through the incident ledger.
+    const reviews=$('#other-reviews'),hidden=allNodes().filter(outsideReview);
+    const label=(realTime()?'':t('实时监测 · ','Live · '))+t('疑似跌倒 · 研判中','Possible fall · In review');
+    const links=hidden.map(({p,token})=>{
+      const name=esc(areaName(p))+' / '+esc(p.name);
+      return `<button data-mon="outside-review" data-id="${p.id}" data-token="${token}" title="${name}">
+        <span>${name}</span><strong>${t('查看画面','View feed')}${I('right',14)}</strong></button>`;
+    }).join('');
+    const content=links?`<div class="review-caption">${I('clock',16)}${label}</div><div class="review-links">${links}</div>`:'';
+    reviews.hidden=!content;
+    if(reviews.dataset.cache!==content){reviews.innerHTML=content;reviews.dataset.cache=content;}
   }
   function note() {
     const notices=[];
@@ -637,21 +660,33 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
       if(isLive(st.p.source)||matchesMode(st.p.source)){
         pinnedQueue=false;
         if(page==='monitor'&&inScope(st.p))queueTab='alerts';
-        else toast(label,true);
+        // On the wall the persistent red action already identifies the source. A second
+        // toast over the lower edge can obscure the current camera's review status.
+        else if(page!=='monitor'||!isLive(st.p.source))toast(label,true);
       }
     }
   }
   function dataUpdate(st,data) {
-    const prev=st.status, prevEvents=st.events;
+    const prev=st.status, prevEvents=st.events, wasStale=st.stale;
     if(data.sessionId)st.sessionId=idText(data.sessionId);
     if(data.status)st.status=data.status;
     if(data.message)st.error=clean(data.message,360);
     if(Array.isArray(data.tracks))st.tracks=data.tracks;
-    const updateEvents=Array.isArray(data.events);
-    const changed=updateEvents&&(prevEvents.length!==data.events.length||data.events.some((x,i)=>x.id!==prevEvents[i].id||
-      x.phase!==prevEvents[i].phase||x.alert!==prevEvents[i].alert||idText(x.possibleDuplicateOf)!==prevEvents[i].possibleDuplicateOf));
-    if(updateEvents){
-      st.events=data.events.map(readEvent);
+    let changed=false;
+    if(Array.isArray(data.events)){
+      let events=data.events.map(readEvent);
+      if(isLive(st.p.source)&&events.length>1){
+        // One row per event in this feed. A repeated pending item cannot override a decision.
+        const unique=new Map();
+        for(const ev of events){
+          const prior=unique.get(ev.id);
+          if(!prior||ev.alert||!prior.alert&&(prior.phase==='pending'||ev.phase!=='pending'))unique.set(ev.id,ev);
+        }
+        events=[...unique.values()];
+      }
+      changed=prevEvents.length!==events.length||events.some((x,i)=>x.id!==prevEvents[i].id||
+        x.phase!==prevEvents[i].phase||x.alert!==prevEvents[i].alert||x.possibleDuplicateOf!==prevEvents[i].possibleDuplicateOf);
+      st.events=events;
       if(isLive(st.p.source)){
         // This browser clock measures notification-to-notification wait only.
         const now=performance.now();
@@ -666,19 +701,24 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
         const known=new Set(st.events.map(e=>e.id));
         for(const id of st.noticed.keys())if(!known.has(id))st.noticed.delete(id);
       }
-      if(changed){logIncidents(st);if(!pinnedQueue&&!waiting().length&&pendingCount())queueTab='candidates';}
+      if(changed)logIncidents(st);
     }
     for(const k of ['frameId','sourceTime','width','height','processed','fps','lagMs','dropped','reviewQueue','ageMs','inputAgeMs']){
       if(k in data)st.stats[k]=positive(data[k]);
     }
     if(isLive(st.p.source)){
       clearTimeout(st.freezeTimer);
-      st.stale=false;
-      if(st.status==='running'){
-        const wait=Math.max(0,1500-(st.stats.inputAgeMs||0));
-        st.freezeTimer=setTimeout(()=>{st.stale=true;draw(st);updateStats(st);},wait);
+      const wait=1500-(st.stats.inputAgeMs||0);
+      st.stale=st.status==='running'&&wait<=0;
+      if(st.status==='running'&&!st.stale){
+        st.freezeTimer=setTimeout(()=>{
+          if(st.status!=='running')return;
+          st.stale=true;draw(st);updateStats(st);
+          if(st.events.some(ev=>ev.phase==='pending'))updateFeeds();
+        },wait);
       }
     }
+    if((changed||wasStale!==st.stale)&&!pinnedQueue&&!waiting().length&&pendingCount())queueTab='candidates';
     if(prev!==st.status){
       if(st.status==='running'&&st.p.source==='camera'){
         const track=st.video.srcObject?.getVideoTracks()[0];
@@ -689,7 +729,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     }else{
       updateStats(st);draw(st);
     }
-    if(changed||prev!==st.status)updateFeeds();
+    if(changed||prev!==st.status||wasStale!==st.stale)updateFeeds();
   }
   async function start(st) {
     if(!st||active(st.status))return;
@@ -1025,11 +1065,13 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     });
   }
   function evidence(e,origin,sessionId,imported=false) {
+    const labelOnly=isLive(origin)&&/^Camera classification with ([1-8]) views: (fall|not_fall|uncertain)\.$/.exec(e.reason);
+    const cameraViews=labelOnly&&labelOnly[2]===e.semantic?Number(labelOnly[1]):0;
     const rows=[
       [t('轨迹','Track'),e.track||'—'],[t('语义判断','Semantic review'),qualityLabel(e.semantic||e.phase)],
       [t('候选起点','Candidate start'),fmtTime(e.startTime)],[t('候选终点','Candidate end'),fmtTime(e.endTime)],
       [t('起始帧','Start frame'),e.startFrame??'—'],[t('截止帧','End frame'),e.endFrame??'—'],
-      [t('模型置信度','Model confidence'),conf(e.confidence)],[t('通知送达','Notification delivery'),e.delivered?t('已记录','Recorded'):t('无送达记录','Not recorded')]
+      cameraViews?[t('研判输入','Review input'),t(cameraViews+' 幅图像',cameraViews+' images')]:[t('模型置信度','Model confidence'),conf(e.confidence)],[t('通知送达','Notification delivery'),e.delivered?t('已记录','Recorded'):t('无送达记录','Not recorded')]
     ];
     if(isLive(origin)&&positive(e.receiptWaitMs)!==null)rows.push([t('候选至告警','Review wait'),(e.receiptWaitMs/1000).toFixed(2)+' s']);
     if(e.keyframes)rows.push([t('核心帧','Core frames'),[e.keyframes.before,e.keyframes.during,e.keyframes.after].map(n=>n??'—').join(' / ')]);
@@ -1045,7 +1087,7 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
     if(origin!=='sample'&&e.possibleDuplicateOf&&e.overlapFrame!==null&&e.overlapIou!==null){
       notes.push(t('两条轨迹在第 '+e.overlapFrame+' 帧的人体框交并比为 '+e.overlapIou.toFixed(3)+'。','Box IoU at frame '+e.overlapFrame+': '+e.overlapIou.toFixed(3)+'.'));
     }
-    const original=origin==='sample'?e.modelReason:e.reason;
+    const original=cameraViews?t('实时研判仅返回类别，不提供置信度或文字解释。','Live review returns only the class, without a score or explanation.'):origin==='sample'?e.modelReason:e.reason;
     prunePhotos();
     const photos=origin==='sample'||!e.keyframes?'':(!imported&&shots.has(sessionId+'/'+e.id)
       ?'<details class="monitor-photos"><summary>'+t('查看关键帧','View keyframes')+I('down',15)+'</summary><div class="photo-keys"></div><figure></figure><p class="micro">'+t('显示当前会话缓存的完整采样帧。计时及帧号按本次会话记录，导出时不含画面。','Submitted full frames from this tab. Frame numbers and times are session-relative. Images are excluded from exports.')+'</p></details>'
@@ -1126,6 +1168,17 @@ export function createMonitorUI({root,t,icon,esc,openModal,closeModal,confirmMod
         const row=incidents.find(x=>x.key===key);if(!row)break;
         sample=fileMode=false;selectedArea=config.areas.some(a=>a.id===row.areaId)?row.areaId:'all';
         focus='';queueTab='alerts';pinnedQueue=false;redraw();inspect(key);break;
+      }
+      case 'outside-review':{
+        // Recheck on click: the decision or a disconnect can arrive before the next UI refresh.
+        if(!st||st.token!==Number(el.dataset.token)||!outsideReview(st)){otherAlerts();break;}
+        const fromTest=!realTime();
+        sample=fileMode=false;selectedArea=st.p.area;focus=st.p.id;pinnedQueue=false;
+        queueTab=waiting().length?'alerts':'candidates';redraw();
+        if(fromTest)refreshStatus();
+        st.tile.querySelector('[data-mon="focus"]')?.focus({preventScroll:true});
+        st.tile.scrollIntoView({block:'nearest'});
+        break;
       }
       case 'mask':config.masked=!config.masked;saveConfig();redraw();break;
       case 'start-network':selectedRows().filter(st=>st.p.source==='rtsp').forEach(start);break;

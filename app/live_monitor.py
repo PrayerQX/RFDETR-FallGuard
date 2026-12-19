@@ -22,6 +22,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 
+from app.camera_review import CameraProfile, CameraProvider, camera_profile
 from app.workbench_worker import local_config
 from fallguard.detection.base import Detector
 from fallguard.pipeline import FallGuardPipeline, PipelineResult
@@ -34,6 +35,7 @@ from fallguard.schemas import (
     SemanticReviewRequest,
     TrackedDetection,
 )
+from fallguard.semantic.providers.local_qwen import LocalQwenProvider
 from fallguard.semantic.router import SemanticReviewRouter
 
 ROOT = Path("artifacts/workbench-samples")
@@ -142,7 +144,7 @@ class GuardedRouter(SemanticReviewRouter):
         super().__init__(router.config, router.providers)
         self.lock = threading.Lock()
 
-    def warm_camera(self) -> None:
+    def warm_camera(self, *, compact: bool = False) -> None:
         # A camera should not have to wait for a cold model at its first fall candidate.
         with self.lock:
             provider = self.providers.get("local_qwen")
@@ -150,6 +152,20 @@ class GuardedRouter(SemanticReviewRouter):
                 preload = getattr(provider, "load", None)
                 if preload is not None:
                     preload()
+                if compact and isinstance(provider, LocalQwenProvider):
+                    provider.warm_camera()
+
+    def camera_router(self, profile: CameraProfile) -> GuardedRouter:
+        if not profile.compact:
+            return self
+        provider = self.providers.get("local_qwen")
+        if not isinstance(provider, LocalQwenProvider):
+            return self
+        camera = GuardedRouter(self)
+        camera.providers = {**self.providers, "local_qwen": CameraProvider(provider)}
+        # File and camera requests still share one underlying GPU model and one lock.
+        camera.lock = self.lock
+        return camera
 
     def review(self, request: SemanticReviewRequest) -> SemanticAssessment:
         with self.lock:
@@ -440,7 +456,8 @@ class LiveHub:
         self.io = threading.Lock()
         self.channels: dict[str, Channel] = {}
         self.detector: Any = None
-        self.router: SemanticReviewRouter | None = None
+        self.router: GuardedRouter | None = None
+        self.profile = camera_profile()
 
     def start(self, source: str, *, network: bool = False) -> Json:
         if (network and source != "rtsp") or (not network and source not in ("camera", "file")):
@@ -473,6 +490,9 @@ class LiveHub:
             torch.set_num_threads(3)
         uid = uuid.uuid4().hex
         config = local_config("small")
+        live = source in {"camera", "rtsp"}
+        if live:
+            self.profile.configure(config)
         config.runtime.source_id = uid
         self.workspace.root.mkdir(parents=True, exist_ok=True)
         temp = tempfile.TemporaryDirectory(dir=self.workspace.root.resolve(), prefix="monitor-")
@@ -482,23 +502,22 @@ class LiveHub:
                 with_real_frontend=True,
                 keyframe_output_dir=Path(temp.name),
                 cloud_image_consent=False,
+                scene_after_seconds=self.profile.scene_after_s if live else 1.5,
+                joint_complete_views=live and self.profile.compact,
             )
             if self.detector is None:
                 if pipe.detector is None:
                     raise RuntimeError("Detector unavailable")
                 pipe.detector.load()
                 self.detector = GuardedDetector(pipe.detector)
-                router = GuardedRouter(pipe.semantic_router)
-                self.router = router
-                if source in {"camera", "rtsp"}:
-                    router.warm_camera()
-                pipe.detector = self.detector
-                pipe.semantic_router = self.router
-            else:
-                if self.router is None:
-                    raise RuntimeError("Missing shared local model")
-                pipe.detector = self.detector
-                pipe.semantic_router = self.router
+                self.router = GuardedRouter(pipe.semantic_router)
+            if self.router is None:
+                raise RuntimeError("Missing shared local model")
+            pipe.detector = self.detector
+            pipe.semantic_router = self.router
+            if live:
+                self.router.warm_camera(compact=self.profile.compact)
+                pipe.semantic_router = self.router.camera_router(self.profile)
             self.channels[uid] = Channel(pipe, temp, source, uid)
             return {"sessionId": uid, "source": source, "model": "small", "status": "running"}
         except Exception:
