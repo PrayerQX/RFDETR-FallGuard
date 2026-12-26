@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -16,6 +17,7 @@ from fallguard.schemas import (
     AlertDecision,
     FallEvent,
     ImageRef,
+    MotionState,
     SemanticAssessment,
     SemanticReviewRequest,
 )
@@ -45,7 +47,8 @@ INCOMPLETE_TASK = (
 @dataclass
 class PendingConfirmation:
     event: FallEvent
-    original_alert: AlertDecision
+    original_alert: AlertDecision | None
+    state: MotionState
     before: ImageRef
     before_timestamp: float
     last_view_timestamp: float
@@ -55,18 +58,34 @@ class PendingConfirmation:
 class FiveViewConfirmation:
     """Delay positive complete-view alerts until scene context can be reviewed."""
 
-    def __init__(self, output_dir: Path, *, allow_incomplete: bool = False) -> None:
+    def __init__(
+        self, output_dir: Path, *, allow_incomplete: bool = False, after_seconds: float = 1.5
+    ) -> None:
+        if not math.isfinite(after_seconds) or after_seconds <= 0:
+            raise ValueError("A scene confirmation requires a positive future interval")
+        self.after_seconds = after_seconds
         self.output_dir = output_dir
         self.allow_incomplete = allow_incomplete
         self.pending: list[PendingConfirmation] = []
 
-    def schedule(self, event: FallEvent, alert: AlertDecision, buffer: BoundedFrameBuffer) -> bool:
+    def schedule(
+        self,
+        event: FallEvent,
+        alert: AlertDecision | None,
+        buffer: BoundedFrameBuffer,
+        *,
+        state: MotionState | None = None,
+    ) -> bool:
+        if alert is not None:
+            state = alert.temporal_state
+        elif state is None:
+            raise ValueError("Joint review requires a temporal state")
         views = [f for f in event.keyframes if f.person_crop or f.full_frame]
         views.sort(key=lambda f: f.timestamp_seconds)
         roles = {f.role.value for f in views}
         if not (
             (len(views) == 3 and roles == {"before", "during", "after"})
-            or (self.allow_incomplete and len(views) == 2 and len(roles) == 2)
+            or (alert is not None and self.allow_incomplete and len(views) == 2 and len(roles) == 2)
         ):
             return False
         if any(
@@ -94,6 +113,7 @@ class FiveViewConfirmation:
             PendingConfirmation(
                 event,
                 alert,
+                state,
                 ref,
                 before.metadata.timestamp_seconds,
                 last.timestamp_seconds,
@@ -112,10 +132,10 @@ class FiveViewConfirmation:
         alert_manager: AlertManager,
         *,
         force: bool = False,
-    ) -> list[tuple[FallEvent, AlertDecision, SemanticAssessment | None]]:
-        completed: list[tuple[FallEvent, AlertDecision, SemanticAssessment | None]] = []
+    ) -> list[tuple[FallEvent, AlertDecision | None, SemanticAssessment | None]]:
+        completed: list[tuple[FallEvent, AlertDecision | None, SemanticAssessment | None]] = []
         for pending in list(self.pending):
-            target = pending.last_view_timestamp + 1.5
+            target = pending.last_view_timestamp + self.after_seconds
             if now < target and not force:
                 continue
             event = pending.event
@@ -129,9 +149,10 @@ class FiveViewConfirmation:
             self.pending.remove(pending)
             if not candidates:
                 event.metadata["five_view_status"] = "fallback_no_after_context"
-                pending.original_alert.reasons.append(
-                    "five-view context unavailable; original alert retained"
-                )
+                if pending.original_alert is not None:
+                    pending.original_alert.reasons.append(
+                        "five-view context unavailable; original alert retained"
+                    )
                 completed.append((event, pending.original_alert, None))
                 continue
             after = min(candidates, key=lambda f: abs(f.metadata.timestamp_seconds - target))
@@ -181,18 +202,28 @@ class FiveViewConfirmation:
                             update={"require_complete_views_for_alert": False}
                         )
                     )
-                alert = decision_manager.decide(
-                    event, pending.original_alert.temporal_state, assessment
-                )
+                alert = decision_manager.decide(event, pending.state, assessment)
                 alert.reasons.append(f"{len(views) + 2}-view context confirmation completed")
                 event.metadata["five_view_status"] = "verified"
                 completed.append((event, alert, assessment))
             except FallGuardError as exc:
                 event.metadata["five_view_status"] = "fallback_provider_error"
-                pending.original_alert.reasons.append(
-                    f"five-view confirmation failed; original alert retained: {type(exc).__name__}"
-                )
-                completed.append((event, pending.original_alert, None))
+                fallback = pending.original_alert
+                if fallback is None:
+                    fallback = AlertDecision(
+                        event_id=event.event_id,
+                        should_alert=False,
+                        temporal_state=pending.state,
+                        reasons=[
+                            f"joint review failed; manual review needed: {type(exc).__name__}"
+                        ],
+                    )
+                else:
+                    fallback.reasons.append(
+                        "five-view confirmation failed; original alert retained: "
+                        f"{type(exc).__name__}"
+                    )
+                completed.append((event, fallback, None))
         return completed
 
     def _scene_ref(self, event: FallEvent, frame: BufferedFrame, role: str) -> ImageRef:

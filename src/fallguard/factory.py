@@ -66,6 +66,8 @@ def build_pipeline(
     keyframe_output_dir: str | Path = "keyframes",
     cloud_image_consent: bool = False,
     ablation_mode: AblationMode = "full",
+    scene_after_seconds: float = 1.5,
+    joint_complete_views: bool = False,
 ) -> FallGuardPipeline:
     detector = (
         RFDETRDetector(config.detector, device=config.runtime.device)
@@ -88,4 +90,6 @@ def build_pipeline(
         keyframe_output_dir=keyframe_output_dir,
         cloud_image_consent=cloud_image_consent,
         ablation_mode=ablation_mode,
+        scene_after_seconds=scene_after_seconds,
+        joint_complete_views=joint_complete_views,
     )

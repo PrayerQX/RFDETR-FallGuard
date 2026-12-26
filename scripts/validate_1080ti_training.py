@@ -13,7 +13,7 @@ import time
 import traceback
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from validate_1080ti import GPUSampler, memory, sha256, write_json
 
@@ -85,7 +85,15 @@ def prepare_subset(source: Path, target: Path) -> dict[str, Any]:
 def run(args: argparse.Namespace, report: dict[str, Any]) -> None:
     import numpy as np
     import torch
-    from pytorch_lightning import Callback, seed_everything
+    from pytorch_lightning import seed_everything
+
+    if TYPE_CHECKING:
+
+        class Callback:
+            pass
+    else:
+        from pytorch_lightning import Callback
+
     from rfdetr.config import RFDETRSmallConfig, TrainConfig
     from rfdetr.training import RFDETRDataModule, RFDETRModelModule, build_trainer
 
@@ -143,8 +151,7 @@ def run(args: argparse.Namespace, report: dict[str, Any]) -> None:
     report["optimizer_checks"] = []
     report["validation_epochs"] = []
 
-    # Lightning is an optional runtime dependency without types in the base QA environment.
-    class Recorder(Callback):  # type: ignore[misc]
+    class Recorder(Callback):
         def on_train_batch_start(
             self, trainer: Any, pl_module: Any, batch: Any, batch_idx: int
         ) -> None:
@@ -216,7 +223,10 @@ def run(args: argparse.Namespace, report: dict[str, Any]) -> None:
     trainer = build_trainer(
         tc, config, num_sanity_val_steps=0, log_every_n_steps=1, enable_model_summary=False
     )
-    trainer.callbacks.insert(0, Recorder())
+    callbacks = getattr(trainer, "callbacks", None)
+    if not isinstance(callbacks, list):
+        raise TypeError("Expected a Lightning trainer with a list of callbacks")
+    callbacks.insert(0, Recorder())
     report["setup_seconds"] = time.perf_counter() - start
     torch.cuda.reset_peak_memory_stats()
     start = time.perf_counter()
